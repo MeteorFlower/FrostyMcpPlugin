@@ -425,11 +425,19 @@ namespace FrostyMcpPlugin.Bridge
                 foreach (KeyValuePair<int, byte[]> shot in screenshots)
                     settings.SetScreenshot(shot.Key, shot.Value);
 
-                return new Dictionary<string, object>
+                Dictionary<string, object> result = new Dictionary<string, object>
                 {
                     ["success"] = true,
                     ["settings"] = SerializeModSettings(settings)
                 };
+                List<string> warnings = new List<string>();
+                if (string.IsNullOrWhiteSpace(settings.Title)) warnings.Add("title is empty; export_mod requires a non-empty title");
+                if (string.IsNullOrWhiteSpace(settings.Author)) warnings.Add("author is empty; export_mod requires a non-empty author");
+                if (string.IsNullOrWhiteSpace(settings.Category)) warnings.Add("category is empty; export_mod requires a non-empty category");
+                if (string.IsNullOrWhiteSpace(settings.Version)) warnings.Add("version is empty; export_mod requires a non-empty version");
+                if (warnings.Count > 0)
+                    result["warnings"] = warnings;
+                return result;
             }
             catch (Exception ex)
             {

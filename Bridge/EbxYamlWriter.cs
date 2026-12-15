@@ -1,6 +1,7 @@
 ﻿using FrostySdk.Attributes;
 using FrostySdk.Ebx;
 using FrostySdk.Managers;
+using FrostyMcpPlugin.Bridge;
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -163,7 +164,12 @@ namespace FrostySdk.IO
                     else if (FieldType == typeof(ResourceRef)) SB.Append(Value.ToString());
                     else if (FieldType == typeof(FileRef)) SB.Append(Value.ToString());
                     else if (FieldType == typeof(TypeRef)) SB.Append(Value.ToString());
-                    else if (FieldType == typeof(BoxedValueRef)) SB.Append(Value.ToString());
+                    else if (FieldType == typeof(BoxedValueRef))
+                    {
+                        // ToString() only names the boxed type; the shared helper
+                        // appends the payload so diffs see value changes.
+                        SB.Append(BoxedValueUtil.Format((BoxedValueRef)Value));
+                    }
                     else if (FieldType == typeof(PointerRef))
                     {
                         PointerRef Reference = (PointerRef)Value;

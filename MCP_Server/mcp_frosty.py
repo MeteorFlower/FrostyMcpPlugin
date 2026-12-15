@@ -516,7 +516,7 @@ mcp = FastMCP(
     MCP_SERVER_NAME,
     instructions=(
         "Frosty Editor MCP bridge v"
-        + os.environ.get("FROSTY_MCP_VERSION", "2.3.22")
+        + os.environ.get("FROSTY_MCP_VERSION", "2.3.26")
         + ". Tools that take a commit parameter are two-phase: the first call "
         "returns would_change + plan, and repeating the identical call with "
         "commit=true executes it. Tools without commit apply immediately. "
@@ -947,16 +947,21 @@ async def get_asset_dependencies(name: str = "", guid: str = "", recursive: bool
 @mcp.tool()
 async def find_pointer_references(name: str = "", file_guid: str = "", class_guid: str = "",
                                   query: str = "", max_scan: int = 3000,
-                                  offset: int = 0, limit: int = 200) -> str:
+                                  offset: int = 0, limit: int = 200,
+                                  max_scan_ms: int = 0) -> str:
     """Find every External PointerRef that points at an asset (and optionally one class GUID).
 
     The dependency graph only tracks file-level GUIDs; this walks the pointer
-    fields so component-level references are visible. Bounded by max_scan.
+    fields so component-level references are visible. Bounded by max_scan and
+    max_scan_ms (default 20000 ms).
     """
-    return format_result(await asyncio.to_thread(frosty_client.send_command, "find_pointer_references", {
+    params = {
         "name": name, "file_guid": file_guid, "class_guid": class_guid, "query": query,
         "max_scan": max_scan, "offset": offset, "limit": limit,
-    }))
+    }
+    if max_scan_ms:
+        params["max_scan_ms"] = max_scan_ms
+    return format_result(await asyncio.to_thread(frosty_client.send_command, "find_pointer_references", params))
 
 
 @mcp.tool()
@@ -1065,7 +1070,7 @@ async def list_type_namespaces(query: str = "", offset: int = 0, limit: int = 10
 @mcp.tool()
 async def find_references(name: str = "", guid: str = "", offset: int = 0, limit: int = 100,
                           mode: str = "", class_guid: str = "", query: str = "",
-                          max_scan: int = 0) -> str:
+                          max_scan: int = 0, max_scan_ms: int = 0) -> str:
     """Find EBX assets that reference the given asset GUID.
 
     mode="pointer" sweeps pointer fields instead of the dependency graph and
@@ -1079,7 +1084,8 @@ async def find_references(name: str = "", guid: str = "", offset: int = 0, limit
         "limit": limit,
     }
     for key, value in (("mode", mode), ("class_guid", class_guid),
-                       ("query", query), ("max_scan", max_scan)):
+                       ("query", query), ("max_scan", max_scan),
+                       ("max_scan_ms", max_scan_ms)):
         if value:
             params[key] = value
     return format_result(await asyncio.to_thread(frosty_client.send_command, "find_references", params))

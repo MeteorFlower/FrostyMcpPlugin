@@ -1277,7 +1277,7 @@ namespace FrostyMcpPlugin.Bridge
                     ["limit"] = limit,
                     ["offset"] = offset
                 };
-                foreach (string key in new[] { "class_guid", "query", "max_scan" })
+                foreach (string key in new[] { "class_guid", "query", "max_scan", "max_scan_ms" })
                 {
                     if (p[key] != null)
                         pointerArgs[key] = p[key];
@@ -1673,6 +1673,11 @@ namespace FrostyMcpPlugin.Bridge
 
         private static object ConvertTo(JToken token, Type targetType)
         {
+            // A null token to a BoxedValueRef must become an empty box, not a
+            // null property; the type check has to run before the null shortcut.
+            if (targetType == typeof(BoxedValueRef))
+                return ConvertBoxedValueRef(token);
+
             if (token == null || token.Type == JTokenType.Null)
                 return targetType.IsValueType ? Activator.CreateInstance(targetType) : null;
 
@@ -1747,6 +1752,17 @@ namespace FrostyMcpPlugin.Bridge
             return token.ToObject(targetType);
         }
 
+        // Scalar conversion for BoxedValueRef payloads (shared implementation).
+        internal static object ConvertScalarToBoxed(string text, string boxedType)
+        {
+            return BoxedValueUtil.ConvertScalar(text, boxedType);
+        }
+
+        internal static object ConvertBoxedValueRef(JToken token)
+        {
+            return BoxedValueUtil.BuildFromToken(token);
+        }
+
         private static PointerRef ConvertPointerRef(JToken token)
         {
             if (token.Type == JTokenType.Null || (token.Type == JTokenType.String && string.IsNullOrEmpty(token.Value<string>())))
@@ -1814,6 +1830,11 @@ namespace FrostyMcpPlugin.Bridge
             if (value is CString cs)
                 return (string)cs;
 
+            // A DataField dumped through the generic path used to collapse to its
+            // type name, hiding the interface field and its boxed default.
+            if (value.GetType().Name == "DataField")
+                return McpBlueprintHandlers.SerializeDataField((dynamic)value, -1);
+
             // BoxedValueRef wraps the real value; unwrap it so an interface CString
             // field reads back as the stored string instead of a type description.
             if (value is FrostySdk.Ebx.BoxedValueRef boxed)
@@ -1824,7 +1845,7 @@ namespace FrostyMcpPlugin.Bridge
                     // Stock 1.0.6.3's BoxedValueRef has no ArrayType member; keep
                     // this optional so the same source builds against both trees.
                     ["array_type"] = boxed.GetType().GetProperty("ArrayType")?.GetValue(boxed)?.ToString(),
-                    ["value"] = SerializeValue(boxed.Value)
+                    ["value"] = McpBlueprintHandlers.SerializeBoxedPayload(boxed.Value)
                 };
             }
 

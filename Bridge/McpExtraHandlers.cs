@@ -1107,6 +1107,11 @@ namespace FrostyMcpPlugin.Bridge
 
         private static object ConvertSimple(JToken token, Type targetType)
         {
+            // BoxedValueRef has getters only; token.ToObject produced a default
+            // Inherited/null instance and silently dropped the value.
+            if (targetType == typeof(BoxedValueRef) || targetType.Name == "BoxedValueRef")
+                return BoxedValueUtil.BuildFromToken(token);
+
             if (token == null || token.Type == JTokenType.Null)
                 return targetType.IsValueType ? Activator.CreateInstance(targetType) : null;
             if (targetType == typeof(CString) || targetType.Name == "CString")

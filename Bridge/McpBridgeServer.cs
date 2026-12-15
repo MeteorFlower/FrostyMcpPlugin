@@ -30,7 +30,7 @@ namespace FrostyMcpPlugin.Bridge
             }
         }
 
-        public const string Version = "2.3.22";
+        public const string Version = "2.3.26";
         public const int MaxRequestBytes = 32 * 1024 * 1024;
 
         public static McpBridgeServer Instance { get; } = new McpBridgeServer();
@@ -241,7 +241,7 @@ namespace FrostyMcpPlugin.Bridge
                 string[] timeoutable =
                 {
                     "list_connections", "search_ebx_fields", "find_pointer_references",
-                    "research_component_usage"
+                    "find_references", "research_component_usage"
                 };
                 if (Array.IndexOf(timeoutable, method) >= 0)
                 {
