@@ -157,6 +157,53 @@ namespace FrostyMcpPlugin.Bridge
             };
         }
 
+        private sealed class BatchItem
+        {
+            public int ResultIndex;
+            public JObject Args;
+        }
+
+        private sealed class BatchGroup
+        {
+            public EbxAssetEntry Entry;
+            public EbxAsset Working;
+            public bool Failed;
+            public readonly List<BatchItem> Items = new List<BatchItem>();
+        }
+
+        private static Dictionary<string, object> BatchRow(string name, string path, bool success)
+        {
+            return new Dictionary<string, object>
+            {
+                ["name"] = name,
+                ["path"] = path,
+                ["success"] = success
+            };
+        }
+
+        private static Dictionary<string, object> BatchFailureRow(string name, string path, string error, string errorCode)
+        {
+            Dictionary<string, object> row = BatchRow(name, path, false);
+            row["error"] = error;
+            row["error_code"] = errorCode;
+            return row;
+        }
+
+        private static EbxAsset CloneEbxAsset(EbxAsset asset)
+        {
+            using (EbxBaseWriter writer = EbxBaseWriter.CreateWriter(new MemoryStream(), EbxWriteFlags.DoNotSort))
+            {
+                writer.WriteAsset(asset);
+                byte[] buf = writer.ToByteArray();
+                using (EbxReader reader = EbxReader.CreateReader(new MemoryStream(buf)))
+                    return reader.ReadAsset<EbxAsset>();
+            }
+        }
+
+        // Each affected asset is cloned once and every item is applied to the clone.
+        // asset.Update runs only after all items succeed, so a node that temporarily
+        // loses its last reference between two list writes is not pruned. Any failure
+        // discards every clone and nothing is written to the project.
         public static object BatchSetField(JObject p)
         {
             if (App.AssetManager == null)
@@ -165,73 +212,156 @@ namespace FrostyMcpPlugin.Bridge
             if (!(p["items"] is JArray items) || items.Count == 0)
                 return McpHandlers.Error("items must be a non-empty JSON array", "INVALID_PARAMS");
 
-            List<object> results = new List<object>();
-            int ok = 0, failed = 0;
-            foreach (JToken token in items)
+            int count = items.Count;
+            object[] results = new object[count];
+            var groups = new Dictionary<string, BatchGroup>(StringComparer.OrdinalIgnoreCase);
+            int failed = 0;
+
+            for (int i = 0; i < count; i++)
             {
-                if (!(token is JObject item))
+                if (!(items[i] is JObject item))
                 {
-                    results.Add(new Dictionary<string, object> { ["success"] = false, ["error"] = "item is not an object" });
+                    results[i] = BatchFailureRow(null, null, "item is not an object", "INVALID_PARAMS");
                     failed++;
                     continue;
                 }
 
-                object r;
-                bool usesComponent = item["index"] != null || item["component_type"] != null;
+                // The Python wrapper already JSON-parses string values once.
+                // Parsing again here turned hex strings such as "0xc340bb2a" into
+                // JSON numbers and then decimal strings.
+                JObject args = (JObject)item.DeepClone();
+                string name = args.Value<string>("name");
+                string path = args.Value<string>("path");
+                EbxAssetEntry entry = McpHandlers.ResolveEbxEntry(name, args.Value<string>("guid"));
+                if (entry == null)
+                {
+                    results[i] = BatchFailureRow(name, path, "EBX asset not found", "NOT_FOUND");
+                    failed++;
+                    continue;
+                }
+
+                string key = entry.Name.ToLowerInvariant();
+                if (!groups.TryGetValue(key, out BatchGroup group))
+                {
+                    group = new BatchGroup { Entry = entry };
+                    groups.Add(key, group);
+                }
+                group.Items.Add(new BatchItem { ResultIndex = i, Args = args });
+            }
+
+            foreach (BatchGroup group in groups.Values)
+            {
+                EbxAsset original = App.AssetManager.GetEbx(group.Entry);
+                if (original == null)
+                {
+                    foreach (BatchItem item in group.Items)
+                    {
+                        results[item.ResultIndex] = BatchFailureRow(item.Args.Value<string>("name"), item.Args.Value<string>("path"), "Failed to load EBX", "LOAD_FAILED");
+                        failed++;
+                    }
+                    continue;
+                }
+
                 try
                 {
-                    Type handlerType = typeof(McpHandlers).Assembly.GetType("FrostyMcpPlugin.Bridge.McpBlueprintHandlers");
-                    MethodInfo method = handlerType?.GetMethod(usesComponent ? "SetComponentProperty" : "SetEbxField",
-                        BindingFlags.Public | BindingFlags.Static);
-                    if (method == null)
-                    {
-                        r = McpHandlers.Error("Field setters are not available in this build", "NOT_IMPLEMENTED");
-                    }
-                    else
-                    {
-                        JObject args = (JObject)item.DeepClone();
-                        // The wrapper hands batch items over with the raw string
-                        // form of 'value', while set_ebx_field receives it already
-                        // JSON-parsed. Normalize so both paths write the same thing.
-                        if (args["value"] is JValue rawValue && rawValue.Type == JTokenType.String)
-                        {
-                            string raw = (string)rawValue.Value;
-                            try { args["value"] = JToken.Parse(raw); }
-                            catch { }
-                        }
-                        r = method.Invoke(null, new object[] { args });
-                    }
+                    group.Working = CloneEbxAsset(original);
                 }
                 catch (Exception ex)
                 {
-                    r = McpHandlers.Error(ex.Message, "SET_FAILED");
+                    foreach (BatchItem item in group.Items)
+                    {
+                        results[item.ResultIndex] = BatchFailureRow(item.Args.Value<string>("name"), item.Args.Value<string>("path"), "Clone failed: " + ex.Message, "CLONE_FAILED");
+                        failed++;
+                    }
+                    continue;
                 }
 
-                bool success = r is Dictionary<string, object> dict
-                    && dict.TryGetValue("success", out object value) && value is bool b && b;
-                if (success) ok++; else failed++;
+                foreach (BatchItem item in group.Items)
+                {
+                    object r;
+                    try
+                    {
+                        bool usesComponent = item.Args["index"] != null || item.Args["component_type"] != null;
+                        r = usesComponent
+                            ? McpBlueprintHandlers.SetComponentPropertyOnAsset(group.Entry, group.Working, item.Args, false)
+                            : McpBlueprintHandlers.SetEbxFieldOnAsset(group.Entry, group.Working, item.Args, false);
+                    }
+                    catch (Exception ex)
+                    {
+                        r = McpHandlers.Error(ex.Message, "SET_FAILED");
+                    }
 
-                var row = new Dictionary<string, object>
-                {
-                    ["name"] = item.Value<string>("name"),
-                    ["path"] = item.Value<string>("path"),
-                    ["success"] = success
-                };
-                if (!success && r is Dictionary<string, object> errDict)
-                {
-                    if (errDict.TryGetValue("error", out object msg)) row["error"] = msg;
-                    if (errDict.TryGetValue("error_code", out object code)) row["error_code"] = code;
+                    bool success = r is Dictionary<string, object> dict
+                        && dict.TryGetValue("success", out object value) && value is bool b && b;
+                    Dictionary<string, object> row = BatchRow(item.Args.Value<string>("name"), item.Args.Value<string>("path"), success);
+                    if (!success)
+                    {
+                        if (r is Dictionary<string, object> errDict)
+                        {
+                            if (errDict.TryGetValue("error", out object msg)) row["error"] = msg;
+                            if (errDict.TryGetValue("error_code", out object code)) row["error_code"] = code;
+                        }
+                        failed++;
+                        group.Failed = true;
+                    }
+                    results[item.ResultIndex] = row;
                 }
-                results.Add(row);
             }
 
-            return new Dictionary<string, object>
+            string commitError = null;
+            if (failed == 0)
             {
-                ["success"] = failed == 0,
-                ["ok_count"] = ok,
-                ["failed_count"] = failed,
-                ["results"] = results
+                try
+                {
+                    // Update every working clone before touching the manager, so
+                    // a failure here still leaves the project unchanged.
+                    foreach (BatchGroup group in groups.Values)
+                        group.Working.Update();
+                    foreach (BatchGroup group in groups.Values)
+                        App.AssetManager.ModifyEbx(group.Entry.Name, group.Working);
+                }
+                catch (Exception ex)
+                {
+                    commitError = ex.Message;
+                }
+            }
+
+            bool rolledBack = failed > 0 || commitError != null;
+            List<object> finalRows = new List<object>(count);
+            foreach (object result in results)
+            {
+                if (result is Dictionary<string, object> row)
+                {
+                    bool rowSuccess = row.TryGetValue("success", out object s) && s is bool sb && sb;
+                    if (rolledBack && rowSuccess)
+                    {
+                        row["success"] = false;
+                        row["error"] = commitError != null
+                            ? "batch commit failed; no changes were written: " + commitError
+                            : "batch rolled back; no changes were written";
+                        row["error_code"] = commitError != null ? "COMMIT_FAILED" : "BATCH_ROLLED_BACK";
+                    }
+                    finalRows.Add(row);
+                }
+                else
+                {
+                    finalRows.Add(BatchFailureRow(null, null, "item was not processed", "INVALID_PARAMS"));
+                }
+            }
+
+            Dictionary<string, object> response = new Dictionary<string, object>
+            {
+                ["success"] = !rolledBack,
+                ["ok_count"] = rolledBack ? 0 : count,
+                ["failed_count"] = rolledBack ? count : 0,
+                ["results"] = finalRows
             };
+            if (commitError != null)
+            {
+                response["error"] = "batch commit failed: " + commitError;
+                response["error_code"] = "COMMIT_FAILED";
+            }
+            return response;
         }
 
         public static object DiffEbx(JObject p)
@@ -414,9 +544,9 @@ namespace FrostyMcpPlugin.Bridge
                     continue;
                 }
 
-                string ns = value.GetType().Namespace ?? "";
-                if (!ns.StartsWith("FrostySdk.Ebx")) continue;
-
+                // Lists come first: their concrete type lives in System.Collections,
+                // so applying the FrostySdk.Ebx namespace gate before this branch
+                // skipped every List<PointerRef> and every array nested in a value.
                 if (value is IEnumerable list && !(value is string))
                 {
                     int i = 0;
@@ -435,6 +565,9 @@ namespace FrostyMcpPlugin.Bridge
                     }
                     continue;
                 }
+
+                string ns = value.GetType().Namespace ?? "";
+                if (!ns.StartsWith("FrostySdk.Ebx")) continue;
 
                 WalkRefs(value, value.GetType(), path, entry, selfFile, exported, issues, cap, depth + 1);
             }

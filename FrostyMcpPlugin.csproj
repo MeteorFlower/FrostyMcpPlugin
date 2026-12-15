@@ -89,6 +89,7 @@
     <Compile Include="Bridge\McpCommit.cs" />
     <Compile Include="Bridge\McpEditHandlers.cs" />
     <Compile Include="Bridge\EbxYamlWriter.cs" />
+    <Compile Include="Bridge\BoxedValueUtil.cs" />
     <Compile Include="Bridge\McpExtraHandlers.cs" />
     <Compile Include="Bridge\McpHandlers.cs" />
     <Compile Include="Bridge\McpMediaHandlers.cs" />

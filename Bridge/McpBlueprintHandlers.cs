@@ -1054,7 +1054,11 @@ namespace FrostyMcpPlugin.Bridge
         {
             if (!TryLoadBlueprint(p, out EbxAssetEntry entry, out EbxAsset asset, out object err))
                 return err;
+            return SetComponentPropertyOnAsset(entry, asset, p, true);
+        }
 
+        internal static object SetComponentPropertyOnAsset(EbxAssetEntry entry, EbxAsset asset, JObject p, bool save)
+        {
             object comp = ResolveComponent(asset, p, out int index);
             if (comp == null)
                 return McpHandlers.Error("Component not found", "NOT_FOUND");
@@ -1073,7 +1077,7 @@ namespace FrostyMcpPlugin.Bridge
                 string indexSides = PathTargetsComponentList(path)
                     ? NormalizeComponentSlots(asset, comp)
                     : null;
-                SaveAsset(entry, asset);
+                if (save) SaveAsset(entry, asset);
 
                 // Same as set_ebx_field: the value is saved, so a failing readback
                 // must not turn into a reported failure.
@@ -1518,8 +1522,8 @@ namespace FrostyMcpPlugin.Bridge
                     }
                 }
 
-                if (!string.IsNullOrWhiteSpace(value))
-                    dataField.Value = (CString)value;
+                var warnings = new List<string>();
+                bool boxBuilt = false;
 
                 // A field that carries a real asset needs ValueType plus ValueRef;
                 // leaving those out produced a field whose ValueRef read back as
@@ -1527,11 +1531,77 @@ namespace FrostyMcpPlugin.Bridge
                 if (!string.IsNullOrWhiteSpace(valueType))
                 {
                     string trimmed = valueType.Trim();
-                    JToken typeToken = trimmed.StartsWith("{")
-                        ? (JToken)JToken.Parse(trimmed)
-                        : new JValue("TypeRef '" + trimmed + "'");
+                    // Accept both "Float32" and the list_interface form
+                    // "TypeRef 'Float32'"; wrapping the latter again produced
+                    // TypeRef 'TypeRef 'Float32''.
+                    JToken typeToken;
+                    if (trimmed.StartsWith("{"))
+                        typeToken = JToken.Parse(trimmed);
+                    else if (trimmed.StartsWith("TypeRef", StringComparison.OrdinalIgnoreCase))
+                        typeToken = new JValue(trimmed);
+                    else
+                        typeToken = new JValue("TypeRef '" + trimmed + "'");
                     SetMemberValue(dataField, "ValueType", typeToken, asset);
+
+                    // Typed interface fields carry their default in BoxedValueRef;
+                    // a field created with only Value has no runtime effect (same
+                    // shape as the Overridden_14 11-vs-12 bug).
+                    string typeName = trimmed.StartsWith("{") ? "" : BoxedValueUtil.NormalizeTypeName(trimmed);
+                    if (!string.IsNullOrEmpty(typeName))
+                    {
+                        string boxText = string.IsNullOrEmpty(value)
+                            ? (typeName == "CString" || typeName == "String" ? ""
+                               : typeName == "Boolean" ? "False" : "0")
+                            : value;
+                        try
+                        {
+                            object boxedValue = BoxedValueUtil.ConvertScalar(boxText, typeName);
+                            EbxFieldType boxedType = (EbxFieldType)Enum.Parse(typeof(EbxFieldType), typeName, true);
+                            dataField.BoxedValue = new BoxedValueRef(boxedValue, boxedType);
+                            boxBuilt = true;
+                        }
+                        catch (InvalidOperationException)
+                        {
+                            // Not a scalar EbxFieldType; try an enum type name
+                            // (ButtonEnum, TeamId, ...).
+                            Type enumType = TypeLibrary.GetType(typeName);
+                            if (enumType != null && enumType.IsEnum)
+                            {
+                                object member;
+                                if (string.IsNullOrEmpty(value))
+                                {
+                                    Array members = Enum.GetValues(enumType);
+                                    member = members.Length > 0
+                                        ? members.GetValue(0)
+                                        : Activator.CreateInstance(enumType);
+                                }
+                                else
+                                {
+                                    member = Enum.Parse(enumType, value, true);
+                                }
+                                dataField.BoxedValue = new BoxedValueRef(member, EbxFieldType.Enum);
+                                boxBuilt = true;
+                            }
+                            else
+                            {
+                                warnings.Add("value_type '" + trimmed +
+                                    "' has no boxed default; field carries ValueType/ValueRef only");
+                            }
+                        }
+                        catch (ArgumentException)
+                        {
+                            warnings.Add("value_type '" + trimmed +
+                                "' could not be boxed; field carries ValueType only");
+                        }
+                    }
                 }
+
+                // Fields that got a box keep Value empty (vanilla shape). A typed
+                // field whose box could not be built must not smuggle its payload
+                // into the CString Value slot either; the warning says why.
+                if (!boxBuilt && string.IsNullOrWhiteSpace(valueType) &&
+                    !string.IsNullOrWhiteSpace(value))
+                    dataField.Value = (CString)value;
 
                 if (!string.IsNullOrWhiteSpace(valueRef))
                     SetMemberValue(dataField, "ValueRef", new JObject { ["asset"] = valueRef.Trim() }, asset);
@@ -1543,13 +1613,16 @@ namespace FrostyMcpPlugin.Bridge
                 SaveAsset(entry, asset);
 
                 int index = iface.Fields.Count - 1;
-                return new Dictionary<string, object>
+                var fieldResult = new Dictionary<string, object>
                 {
                     ["success"] = true,
                     ["name"] = entry.Name,
                     ["index"] = index,
                     ["field"] = SerializeDataField(dataField, index)
                 };
+                if (warnings.Count > 0)
+                    fieldResult["warnings"] = warnings;
+                return fieldResult;
             }
             catch (Exception ex)
             {
@@ -1573,10 +1646,41 @@ namespace FrostyMcpPlugin.Bridge
                     return McpHandlers.Error("Field not found (provide index or field_name)", "NOT_FOUND");
 
                 dynamic field = iface.Fields[index];
+
+                // Validate/convert the value before touching the name, so an
+                // INVALID_VALUE return leaves the field exactly as it was.
+                if (p["value"] != null)
+                {
+                    string text = p.Value<string>("value") ?? "";
+                    bool wroteBoxed = false;
+                    try
+                    {
+                        // Typed interface defaults live in BoxedValueRef; writing only
+                        // DataField.Value changes a different slot with no runtime effect.
+                        wroteBoxed = BoxedValueUtil.TrySetScalarFromText((object)field, text);
+                    }
+                    catch (Exception boxEx)
+                    {
+                        if (boxEx is FormatException || boxEx is OverflowException ||
+                            boxEx is ArgumentException ||
+                            (boxEx is InvalidOperationException &&
+                             boxEx.Message.StartsWith("UNSUPPORTED_BOXED_TYPE", StringComparison.Ordinal)))
+                            return McpHandlers.Error(boxEx.Message, "INVALID_VALUE");
+                        // Other failures fall back to the CString Value slot below.
+                    }
+                    if (wroteBoxed)
+                    {
+                        // Readers prefer DataField.Value; a stale string would
+                        // shadow the boxed value that was just written.
+                        field.Value = (CString)"";
+                    }
+                    else
+                    {
+                        field.Value = (CString)text;
+                    }
+                }
                 if (p["new_name"] != null)
                     field.Name = (CString)(p.Value<string>("new_name") ?? "");
-                if (p["value"] != null)
-                    field.Value = (CString)(p.Value<string>("value") ?? "");
                 if (p["access_type"] != null)
                     SetEnumProperty((object)field, "AccessType", p.Value<string>("access_type"));
 
@@ -4667,7 +4771,7 @@ namespace FrostyMcpPlugin.Bridge
             return list;
         }
 
-        private static Dictionary<string, object> SerializeDataField(dynamic field, int index)
+        internal static Dictionary<string, object> SerializeDataField(dynamic field, int index)
         {
             string name = "";
             string value = "";
@@ -4688,6 +4792,21 @@ namespace FrostyMcpPlugin.Bridge
             }
             catch { }
             try { access = field.AccessType?.ToString(); } catch { }
+            // Typed defaults (Int32 Overridden_N etc.) are stored in BoxedValueRef,
+            // not in Value; serialise both so a field never reads back as unset
+            // while it actually carries a value.
+            object boxed = null;
+            try { boxed = SerializeAny((object)field.BoxedValue); } catch { }
+            if (string.IsNullOrEmpty(value))
+            {
+                try
+                {
+                    dynamic bv = field.BoxedValue;
+                    if (bv != null && bv.Value != null)
+                        value = Convert.ToString(bv.Value);
+                }
+                catch { }
+            }
             return new Dictionary<string, object>
             {
                 ["index"] = index,
@@ -4695,6 +4814,7 @@ namespace FrostyMcpPlugin.Bridge
                 ["value"] = value,
                 ["value_type"] = valueType,
                 ["value_ref"] = valueRef,
+                ["boxed"] = boxed,
                 ["access_type"] = access
             };
         }
@@ -4753,25 +4873,82 @@ namespace FrostyMcpPlugin.Bridge
             return dump;
         }
 
+        // Boxed payloads can be EBX struct *classes*; the generic SerializeAny
+        // collapses those to the type name. Expand them so a boxed struct reads
+        // with its members instead of "SomeStructType".
+        internal static object SerializeBoxedPayload(object value)
+        {
+            if (value == null)
+                return null;
+            if (value is CString || value is string || value is Guid
+                || value is Enum || value is PointerRef
+                || value.GetType().IsPrimitive)
+                return SerializeAny(value);
+
+            if (value is IList list && !(value is string))
+            {
+                var items = new List<object>();
+                int n = Math.Min(list.Count, 50);
+                for (int i = 0; i < n; i++)
+                    items.Add(SerializeBoxedPayload(list[i]));
+                return new Dictionary<string, object>
+                {
+                    ["count"] = list.Count,
+                    ["truncated"] = list.Count > n,
+                    ["items"] = items
+                };
+            }
+
+            Type t = value.GetType();
+            if (t.Namespace != null && t.Namespace.StartsWith("FrostySdk.Ebx"))
+            {
+                var dump = new Dictionary<string, object>();
+                foreach (PropertyInfo pi in t.GetProperties(BindingFlags.Public | BindingFlags.Instance))
+                {
+                    if (!pi.CanRead || pi.GetIndexParameters().Length != 0)
+                        continue;
+                    try { dump[pi.Name] = SerializeBoxedPayload(pi.GetValue(value)); }
+                    catch { dump[pi.Name] = "<error>"; }
+                }
+                if (dump.Count > 0)
+                    return dump;
+            }
+            return SerializeAny(value);
+        }
+
         private static object SerializeAny(object value)
         {
             if (value == null)
                 return null;
             if (value is CString cs)
                 return (string)cs;
+            // A DataField dumped through the generic path used to collapse to its
+            // type name, hiding the interface field and its boxed default.
+            if (value.GetType().Name == "DataField")
+                return SerializeDataField((dynamic)value, -1);
             // A BoxedValueRef wraps the real value (CString, enum, struct, array).
             // The old fallback returned value.ToString(), which only named the boxed
             // type, so an interface CString field read back as an empty-looking
             // description instead of the stored string.
             if (value is FrostySdk.Ebx.BoxedValueRef boxed)
             {
+                // TypeString resolves the concrete type (ButtonEnum, Vec3, ...)
+                // that boxed_type only names as Enum/Struct/Array; it throws for
+                // some null payloads, so keep it optional.
+                string concreteType = null;
+                try
+                {
+                    concreteType = boxed.GetType().GetProperty("TypeString")?.GetValue(boxed)?.ToString();
+                }
+                catch { }
                 return new Dictionary<string, object>
                 {
                     ["boxed_type"] = boxed.Type.ToString(),
+                    ["type_name"] = concreteType,
                     // Stock 1.0.6.3's BoxedValueRef has no ArrayType member; keep
                     // this optional so the same source builds against both trees.
                     ["array_type"] = boxed.GetType().GetProperty("ArrayType")?.GetValue(boxed)?.ToString(),
-                    ["value"] = SerializeAny(boxed.Value)
+                    ["value"] = SerializeBoxedPayload(boxed.Value)
                 };
             }
             if (value is PointerRef pr)
@@ -4995,6 +5172,11 @@ namespace FrostyMcpPlugin.Bridge
 
         private static object ConvertToken(JToken token, Type targetType, EbxAsset asset, Type pointerBaseType = null)
         {
+            // A null token to a BoxedValueRef must become an empty box, not a
+            // null property; the type check has to run before the null shortcut.
+            if (targetType == typeof(BoxedValueRef) || targetType.Name == "BoxedValueRef")
+                return McpEditHandlers.ConvertBoxedValueRef(token);
+
             if (token == null || token.Type == JTokenType.Null)
                 return targetType.IsValueType ? Activator.CreateInstance(targetType) : null;
 
@@ -5334,7 +5516,14 @@ namespace FrostyMcpPlugin.Bridge
         {
             if (!TryLoadBlueprint(p, out EbxAssetEntry entry, out EbxAsset asset, out object err))
                 return err;
+            return SetEbxFieldOnAsset(entry, asset, p, true);
+        }
 
+        // Shared by set_ebx_field and batch_set_field. Batch writes run on a cloned
+        // asset with save=false and commit all items at once, so a pointer that is
+        // temporarily unreferenced between two list writes is not pruned.
+        internal static object SetEbxFieldOnAsset(EbxAssetEntry entry, EbxAsset asset, JObject p, bool save)
+        {
             string path = p.Value<string>("path");
             if (string.IsNullOrWhiteSpace(path))
                 return McpHandlers.Error("path is required", "INVALID_PARAMS");
@@ -5346,7 +5535,7 @@ namespace FrostyMcpPlugin.Bridge
                 if (path.StartsWith("$"))
                 {
                     SetConnectionPath(asset.RootObject, path.Substring(1), p["value"], asset);
-                    SaveAsset(entry, asset);
+                    if (save) SaveAsset(entry, asset);
                     object value = ResolveConnectionPath(asset.RootObject, path.Substring(1), out string typeName);
                     return new Dictionary<string, object>
                     {
@@ -5397,7 +5586,7 @@ namespace FrostyMcpPlugin.Bridge
                 string indexSides = PathTargetsComponentList(path)
                     ? NormalizeComponentSlots(asset, comp)
                     : null;
-                SaveAsset(entry, asset);
+                if (save) SaveAsset(entry, asset);
 
                 // The write is already saved at this point. Reading it back
                 // round-trips through reflection and throws for some pointer and
@@ -5630,7 +5819,8 @@ namespace FrostyMcpPlugin.Bridge
             StringComparison cmp, ScanBudget budget, List<object> matches, ref int total, int maxCollect)
         {
             if (!string.IsNullOrEmpty(typeFilter) &&
-                !typeFilter.Equals("InterfaceDescriptorData", StringComparison.OrdinalIgnoreCase))
+                !typeFilter.Equals("InterfaceDescriptorData", StringComparison.OrdinalIgnoreCase) &&
+                !typeFilter.Equals("DataField", StringComparison.OrdinalIgnoreCase))
                 return;
 
             int objIndex = 0;
@@ -5660,15 +5850,43 @@ namespace FrostyMcpPlugin.Bridge
                             object value = null;
                             try { name = (string)((dynamic)field).Name; }
                             catch { }
-                            try { value = (object)((dynamic)field).Value; }
+                            try
+                            {
+                                // Typed defaults live in BoxedValueRef; a value search
+                                // must see them (e.g. Int32 Overridden_14=12).
+                                value = BoxedValueUtil.ReadEffectiveValue((object)field);
+                            }
                             catch { }
 
                             name = name ?? "";
-                            string valueText = SerializeAny(value)?.ToString() ?? "";
+                            string valueText = InterfaceValueText(value);
 
                             bool nameHit = (scope == "name" || scope == "both") && name.IndexOf(query, cmp) >= 0;
                             bool valueHit = (scope == "value" || scope == "both") && valueText.IndexOf(query, cmp) >= 0;
                             if (!nameHit && !valueHit)
+                                continue;
+
+                            string fieldPath = valueHit && !nameHit
+                                ? "Fields[" + i + "].BoxedValue"
+                                : "Fields[" + i + "].Name";
+
+                            // WalkSearch can reach the same DataField through
+                            // reflection; drop the duplicate instead of double counting.
+                            bool duplicate = false;
+                            foreach (object m in matches)
+                            {
+                                if (m is Dictionary<string, object> seen &&
+                                    seen.TryGetValue("object_index", out object seenIndex) &&
+                                    seenIndex is int si && si == objIndex &&
+                                    seen.TryGetValue("path", out object seenPath) &&
+                                    seenPath is string sp &&
+                                    TrimValueSuffix(sp) == TrimValueSuffix(fieldPath))
+                                {
+                                    duplicate = true;
+                                    break;
+                                }
+                            }
+                            if (duplicate)
                                 continue;
 
                             total++;
@@ -5679,9 +5897,9 @@ namespace FrostyMcpPlugin.Bridge
                             {
                                 ["kind"] = "interface_field",
                                 ["object_index"] = objIndex,
-                                ["path"] = "Fields[" + i + "].Name",
-                                ["value"] = name,
-                                ["value_type"] = "CString",
+                                ["path"] = fieldPath,
+                                ["value"] = valueHit && !nameHit ? valueText : name,
+                                ["value_type"] = valueHit && !nameHit ? "BoxedValueRef" : "CString",
                                 ["match_in"] = nameHit && valueHit ? "both" : nameHit ? "name" : "value"
                             });
                         }
@@ -5689,6 +5907,40 @@ namespace FrostyMcpPlugin.Bridge
                 }
                 objIndex++;
             }
+        }
+
+        // Search text for an interface field value: scalars/enums directly,
+        // arrays element by element (their SerializeAny form is a dictionary
+        // whose ToString is a type name and can never match a content query).
+        private static string InterfaceValueText(object value)
+        {
+            if (value == null)
+                return "";
+            if (value is CString cs)
+                return (string)cs;
+            if (value is string s)
+                return s;
+            if (value is Enum || value.GetType().IsPrimitive)
+                return Convert.ToString(value);
+            if (value is IList list && !(value is string))
+            {
+                var parts = new List<string>();
+                int n = Math.Min(list.Count, 32);
+                for (int i = 0; i < n; i++)
+                    parts.Add(InterfaceValueText(list[i]));
+                return string.Join(",", parts);
+            }
+            return value.ToString();
+        }
+
+        // WalkSearch reports "...BoxedValue.Value" while the interface pass reports
+        // "...BoxedValue"; treat them as the same location when de-duplicating.
+        private static string TrimValueSuffix(string path)
+        {
+            return !string.IsNullOrEmpty(path) &&
+                   path.EndsWith(".Value", StringComparison.Ordinal)
+                ? path.Substring(0, path.Length - 6)
+                : path;
         }
 
         private static void CheckConnField(string path, string text, string query, string scope, StringComparison cmp, List<object> matches, ref int total, int maxCollect)

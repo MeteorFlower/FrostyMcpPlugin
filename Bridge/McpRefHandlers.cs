@@ -60,6 +60,11 @@ namespace FrostyMcpPlugin.Bridge
             string query = (p.Value<string>("query") ?? "").Trim();
             int limit = McpHandlers.ClampLimit(p.Value<int?>("limit") ?? 200);
             int offset = Math.Max(0, p.Value<int?>("offset") ?? 0);
+            int maxScanMs = p.Value<int?>("max_scan_ms") ?? 20000;
+            if (maxScanMs < 1000) maxScanMs = 1000;
+            if (maxScanMs > 60000) maxScanMs = 60000;
+            var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+            bool budgetExpired = false;
 
             var hits = new List<object>();
             int total = 0, scanned = 0, loadFailures = 0;
@@ -70,6 +75,12 @@ namespace FrostyMcpPlugin.Bridge
                 if (!string.IsNullOrEmpty(query) &&
                     entry.Name.IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0)
                     continue;
+                if (stopwatch.ElapsedMilliseconds >= maxScanMs)
+                {
+                    scanTruncated = true;
+                    budgetExpired = true;
+                    break;
+                }
                 if (!scanAll && scanned >= maxScan)
                 {
                     scanTruncated = true;
@@ -89,12 +100,23 @@ namespace FrostyMcpPlugin.Bridge
                 int objectIndex = 0;
                 foreach (object obj in asset.Objects)
                 {
+                    if ((objectIndex & 63) == 0 && stopwatch.ElapsedMilliseconds >= maxScanMs)
+                    {
+                        scanTruncated = true;
+                        budgetExpired = true;
+                        break;
+                    }
                     CollectPointerHits(obj, obj.GetType(), "", objectIndex, 0, new HashSet<int>(),
                         entry, fileGuid, classGuid, hits, ref total, offset, limit);
                     objectIndex++;
                 }
+                if (budgetExpired)
+                    break;
             }
 
+            string truncatedWhy = budgetExpired
+                ? "max_scan_ms (" + maxScanMs + " ms)"
+                : "max_scan (" + maxScan + ")";
             return new Dictionary<string, object>
             {
                 ["success"] = true,
@@ -102,8 +124,11 @@ namespace FrostyMcpPlugin.Bridge
                 ["class_guid"] = classGuid == Guid.Empty ? null : classGuid.ToString(),
                 ["scanned_assets"] = scanned,
                 ["max_scan"] = scanAll ? 0 : maxScan,
+                ["max_scan_ms"] = maxScanMs,
+                ["scan_ms"] = stopwatch.ElapsedMilliseconds,
                 ["max_scan_meaning"] = scanAll ? "0 = scan all assets" : "stop after max_scan assets",
                 ["scan_truncated"] = scanTruncated,
+                ["budget_expired"] = budgetExpired,
                 ["load_failures"] = loadFailures,
                 ["total"] = total,
                 ["offset"] = offset,
@@ -114,8 +139,8 @@ namespace FrostyMcpPlugin.Bridge
                 // no references, when the asset that holds them was never reached.
                 ["note"] = scanTruncated
                     ? (total == 0
-                        ? "SCAN INCOMPLETE: stopped at max_scan (" + maxScan + ") before covering the project, so 0 hits does NOT mean unreferenced. Raise max_scan or pass query to narrow."
-                        : "SCAN INCOMPLETE: stopped at max_scan (" + maxScan + "); more references may exist. Raise max_scan or pass query to narrow.")
+                        ? "SCAN INCOMPLETE: stopped at " + truncatedWhy + " before covering the project, so 0 hits does NOT mean unreferenced. Raise max_scan/max_scan_ms or pass query to narrow."
+                        : "SCAN INCOMPLETE: stopped at " + truncatedWhy + "; more references may exist. Raise max_scan/max_scan_ms or pass query to narrow.")
                     : (total == 0
                         ? "0 hits can also mean the referenced object's class guid is not in the target's exported set; cross-check with find_references / search_ebx_fields"
                         : null),
@@ -211,7 +236,7 @@ namespace FrostyMcpPlugin.Bridge
             Type type = value.GetType();
             if (type.IsValueType)
                 return true;
-            if (type.Name == "BoxedValue")
+            if (type.Name == "BoxedValueRef" || type.Name == "BoxedValue")
                 return true;
 
             // EBX structs are C# classes with EbxFieldType.Struct, not value types.
@@ -396,7 +421,38 @@ namespace FrostyMcpPlugin.Bridge
                             itemRef.External.FileGuid == fileGuid && classGuids.Contains(itemRef.External.ClassGuid))
                             hits.Add(path + "[" + i + "]");
                     }
+                    continue;
                 }
+
+                // Boxed values and nested structs can hide external pointers too;
+                // without descending, a component that is still referenced only
+                // from inside them looks unreferenced.
+                if (value is BoxedValueRef boxed)
+                {
+                    object inner = boxed.Value;
+                    if (inner is PointerRef boxedRef)
+                    {
+                        if (boxedRef.Type == FrostySdk.IO.PointerRefType.External &&
+                            boxedRef.External.FileGuid == fileGuid &&
+                            classGuids.Contains(boxedRef.External.ClassGuid))
+                            hits.Add(path + ".BoxedValue");
+                    }
+                    else if (inner != null)
+                    {
+                        Type innerType = inner.GetType();
+                        bool innerStruct = (!innerType.IsPrimitive && !innerType.IsEnum && innerType.IsValueType) ||
+                            innerType.GetCustomAttribute<EbxClassMetaAttribute>()?.Type == EbxFieldType.Struct;
+                        if (innerStruct)
+                            CollectMatchingPaths(inner, innerType, path + ".BoxedValue", fileGuid, classGuids, hits, cap);
+                    }
+                    continue;
+                }
+
+                Type valueType = value.GetType();
+                bool structLike = (!valueType.IsPrimitive && !valueType.IsEnum && valueType.IsValueType) ||
+                    valueType.GetCustomAttribute<EbxClassMetaAttribute>()?.Type == EbxFieldType.Struct;
+                if (structLike)
+                    CollectMatchingPaths(value, valueType, path, fileGuid, classGuids, hits, cap);
             }
         }
         public static object InsertEbxItem(JObject p)

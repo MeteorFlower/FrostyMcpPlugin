@@ -65,7 +65,7 @@ Wire protocol: `uint32_le(payload_length)` + UTF-8 JSON-RPC (same layout as the 
 
 Pipe name: `\\.\pipe\Frosty_MCP_Bridge_v1_<profile>` (falls back to `Frosty_MCP_Bridge_v1` when no profile is loaded)
 
-Plugin version: **2.3.22**
+Plugin version: **2.3.26**
 
 The `<profile>` suffix comes from Frosty's own profile database (`FrostySdk/Profiles.bin`). The table is generated at build time; no game names are hardcoded in the plugin or the Python server.
 
@@ -85,7 +85,7 @@ Build `FrostyMcpPlugin.sln` as **Developer - Debug | x64**. A PostBuild step cop
 Start Frosty, load a profile, and check the editor log:
 
 ```
-[MCP v2.3.22] Listening on: Frosty_MCP_Bridge_v1_<profile>
+[MCP v2.3.26] Listening on: Frosty_MCP_Bridge_v1_<profile>
 ```
 
 Menu: **Tools → MCP Bridge Status**
@@ -112,7 +112,7 @@ Shared stdio launch:
 |-------|--------|
 | `command` | `python` (or `C:/Users/You/AppData/Local/Python/pythoncore-3.14-64/python.exe`) |
 | `args` | `["D:/path/to/FrostyMcpPlugin/MCP_Server/mcp_frosty.py"]` |
-| `env` | `FROSTY_MCP_VERSION=2.3.22` (optional; bump it when tool schemas change so clients reload) |
+| `env` | `FROSTY_MCP_VERSION=2.3.26` (optional; bump it when tool schemas change so clients reload) |
 | `env` | `FROSTY_MCP_PROFILE=<profile name>` (optional; internal name or display name, used to build the pipe suffix. Leave it unset when one editor is running: the server then uses the only open bridge pipe) |
 | `env` | `FROSTY_MCP_PIPE=\\.\pipe\...` (optional; full pipe path override, wins over `FROSTY_MCP_PROFILE`) |
 
@@ -140,7 +140,7 @@ Or: Cursor Settings → MCP.
     "frosty": {
       "command": "python",
       "args": ["D:/path/to/FrostyMcpPlugin/MCP_Server/mcp_frosty.py"],
-      "env": { "FROSTY_MCP_VERSION": "2.3.22" }
+      "env": { "FROSTY_MCP_VERSION": "2.3.26" }
     }
   }
 }
@@ -199,7 +199,7 @@ startup_timeout_sec = 20
 tool_timeout_sec = 120
 
 [mcp_servers.frosty.env]
-FROSTY_MCP_VERSION = "2.3.22"
+FROSTY_MCP_VERSION = "2.3.26"
 ```
 
 CLI equivalent:
