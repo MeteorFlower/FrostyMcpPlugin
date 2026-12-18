@@ -14,7 +14,7 @@ using System.Windows;
 
 [assembly: PluginDisplayName("Frosty MCP Bridge")]
 [assembly: PluginAuthor("Frosty2000")]
-[assembly: PluginVersion("2.3.26.0")]
+[assembly: PluginVersion("2.4.1.0")]
 
 [assembly: RegisterStartupAction(typeof(McpStartupAction))]
 [assembly: RegisterMenuExtension(typeof(McpStatusMenuExtension))]

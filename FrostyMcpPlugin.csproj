@@ -82,6 +82,7 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="Bridge\McpAdvancedHandlers.cs" />
+    <Compile Include="Bridge\McpAssetBankHandlers.cs" />
     <Compile Include="Bridge\McpBf1Handlers.cs" />
     <Compile Include="Bridge\McpBlueprintHandlers.cs" />
     <Compile Include="Bridge\McpBridgeServer.cs" />

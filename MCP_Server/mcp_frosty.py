@@ -516,7 +516,7 @@ mcp = FastMCP(
     MCP_SERVER_NAME,
     instructions=(
         "Frosty Editor MCP bridge v"
-        + os.environ.get("FROSTY_MCP_VERSION", "2.3.26")
+        + os.environ.get("FROSTY_MCP_VERSION", "2.4.1")
         + ". Tools that take a commit parameter are two-phase: the first call "
         "returns would_change + plan, and repeating the identical call with "
         "commit=true executes it. Tools without commit apply immediately. "
@@ -3242,6 +3242,218 @@ async def validate_connections(name: str = "", guid: str = "") -> str:
     """Scan Property/Event/Link connections for null pointers and empty field names."""
     return format_result(await asyncio.to_thread(frosty_client.send_command, "validate_connections", {
         "name": name, "guid": guid,
+    }))
+
+
+@mcp.tool()
+async def assetbank_load(kind: str = "ebx", name: str = "", guid: str = "") -> str:
+    """Load an AssetBankPlugin bank into a working context.
+
+    kind is ebx, res or chunk. For ebx, AntStateAsset banks come from StreamingGuid
+    (chunk) or the same-name RES; AntAnimationSetAsset banks come from
+    AssetBankResource. The returned bank_id is used by the other assetbank tools
+    and becomes the current bank when bank_id is omitted.
+    """
+    return format_result(await asyncio.to_thread(frosty_client.send_command, "assetbank_load", {
+        "kind": kind, "name": name, "guid": guid,
+    }))
+
+
+@mcp.tool()
+async def assetbank_list_loaded() -> str:
+    """List loaded AssetBank contexts and which one is current."""
+    return format_result(await asyncio.to_thread(frosty_client.send_command, "assetbank_list_loaded", {}))
+
+
+@mcp.tool()
+async def assetbank_close(bank_id: str = "") -> str:
+    """Drop a loaded AssetBank context (defaults to the current bank)."""
+    return format_result(await asyncio.to_thread(frosty_client.send_command, "assetbank_close", {
+        "bank_id": bank_id,
+    }))
+
+
+@mcp.tool()
+async def assetbank_list_assets(bank_id: str = "", query: str = "", type: str = "",
+                                offset: int = 0, limit: int = 200) -> str:
+    """List assets in a loaded bank with type filters and controller display names."""
+    return format_result(await asyncio.to_thread(frosty_client.send_command, "assetbank_list_assets", {
+        "bank_id": bank_id, "query": query, "type": type, "offset": offset, "limit": limit,
+    }))
+
+
+@mcp.tool()
+async def assetbank_get_asset(bank_id: str = "", id: str = "", name: str = "", max_items: int = 100) -> str:
+    """Return an AntAsset's metadata and top-level fields.
+
+    Large arrays are summarized after max_items elements; use assetbank_get_property
+    with an indexed path to read elements past the summary.
+    """
+    return format_result(await asyncio.to_thread(frosty_client.send_command, "assetbank_get_asset", {
+        "bank_id": bank_id, "id": id, "name": name, "max_items": max_items,
+    }))
+
+
+@mcp.tool()
+async def assetbank_get_property(bank_id: str = "", id: str = "", name: str = "", path: str = "",
+                                 max_items: int = 100) -> str:
+    """Read one AntAsset property by dotted path (for example Tracks[0].AnimAssetKey)."""
+    return format_result(await asyncio.to_thread(frosty_client.send_command, "assetbank_get_property", {
+        "bank_id": bank_id, "id": id, "name": name, "path": path, "max_items": max_items,
+    }))
+
+
+@mcp.tool()
+async def assetbank_set_property(bank_id: str = "", id: str = "", name: str = "", path: str = "",
+                                 value: str = "", create_missing: bool = False) -> str:
+    """Edit one AntAsset property in the current bank (BfN plugin only).
+
+    value is JSON-encoded and is converted to the existing field's type. Call
+    assetbank_save afterwards to serialize dirty assets and write the bank.
+    """
+    import json as _json
+    try:
+        parsed = _json.loads(value)
+    except Exception:
+        parsed = value
+    return format_result(await asyncio.to_thread(frosty_client.send_command, "assetbank_set_property", {
+        "bank_id": bank_id, "id": id, "name": name, "path": path, "value": parsed,
+        "create_missing": create_missing,
+    }))
+
+
+@mcp.tool()
+async def assetbank_save(bank_id: str = "") -> str:
+    """Serialize dirty AntAssets into bank bytes and write them through AssetManager."""
+    return format_result(await asyncio.to_thread(frosty_client.send_command, "assetbank_save", {
+        "bank_id": bank_id,
+    }))
+
+
+@mcp.tool()
+async def assetbank_duplicate(bank_id: str = "", id: str = "", name: str = "", new_name: str = "") -> str:
+    """Duplicate an AntAsset with new GUID and key (BfN plugin only).
+
+    The copy is appended to the bank buffer; assetbank_save writes it out.
+    """
+    return format_result(await asyncio.to_thread(frosty_client.send_command, "assetbank_duplicate", {
+        "bank_id": bank_id, "id": id, "name": name, "new_name": new_name,
+    }))
+
+
+@mcp.tool()
+async def assetbank_dump_text(bank_id: str = "", path: str = "") -> str:
+    """Write the metadata text dump of a loaded bank to path."""
+    return format_result(await asyncio.to_thread(frosty_client.send_command, "assetbank_dump_text", {
+        "bank_id": bank_id, "path": path,
+    }))
+
+
+@mcp.tool()
+async def assetbank_export_animations(bank_id: str = "", skeleton: str = "", output_dir: str = "",
+                                      format: str = "seanim", asset_ids: list = [], names: list = [],
+                                      type: str = "", limit: int = 0) -> str:
+    """Export animation assets from a loaded bank as SEAnim or SMD files.
+
+    skeleton is a skeleton EBX name (or falls back to AnimationOptions).
+    asset_ids, names and type narrow the selection; empty selects all animations.
+    """
+    return format_result(await asyncio.to_thread(frosty_client.send_command, "assetbank_export_animations", {
+        "bank_id": bank_id, "skeleton": skeleton, "output_dir": output_dir, "format": format,
+        "asset_ids": asset_ids, "names": names, "type": type, "limit": limit,
+    }))
+
+
+@mcp.tool()
+async def assetbank_import_animation(bank_id: str = "", id: str = "", name: str = "", path: str = "",
+                                     max_rot_err_pct: float = 0.42, max_trans_err_pct: float = 0.42,
+                                     max_traj_err_pct: float = 0.42) -> str:
+    """Import an FBX/DAE/GLTF animation into a VbrAnimationAsset and write the bank.
+
+    Requires the BfN AssetBankPlugin and AssimpNet. The target's GetChannels is
+    made sure to have run before compression.
+    """
+    return format_result(await asyncio.to_thread(frosty_client.send_command, "assetbank_import_animation", {
+        "bank_id": bank_id, "id": id, "name": name, "path": path,
+        "max_rot_err_pct": max_rot_err_pct, "max_trans_err_pct": max_trans_err_pct,
+        "max_traj_err_pct": max_traj_err_pct,
+    }))
+
+
+@mcp.tool()
+async def assetbank_list_anim_assets(bank_id: str = "", id: str = "", name: str = "") -> str:
+    """List track/animation asset references stored in an ActorControllerAsset."""
+    return format_result(await asyncio.to_thread(frosty_client.send_command, "assetbank_list_anim_assets", {
+        "bank_id": bank_id, "id": id, "name": name,
+    }))
+
+
+@mcp.tool()
+async def assetbank_edit_anim_assets(bank_id: str = "", id: str = "", name: str = "", edits: list = []) -> str:
+    """Patch asset keys referenced by an ActorControllerAsset and write immediately.
+
+    edits entries are {track_index, anim_index, guid} or {track_index, anim_index, key_hex}.
+    """
+    return format_result(await asyncio.to_thread(frosty_client.send_command, "assetbank_edit_anim_assets", {
+        "bank_id": bank_id, "id": id, "name": name, "edits": edits,
+    }))
+
+
+@mcp.tool()
+async def assetbank_load_reference_banks(banks: list = [], bundles: list = [], bundle: str = "",
+                                         all_bundles: bool = False, contextual_for: str = "",
+                                         prefix: str = "") -> str:
+    """Populate AntRefTable by loading reference AssetBank assets.
+
+    banks is a list of EBX or RES names; bundles/bundle name specific bundles;
+    contextual_for loads the bundle prefix around an EBX asset; all_bundles or
+    prefix scans every bundle (slow on full profiles).
+    """
+    return format_result(await asyncio.to_thread(frosty_client.send_command, "assetbank_load_reference_banks", {
+        "banks": banks, "bundles": bundles, "bundle": bundle, "all_bundles": all_bundles,
+        "contextual_for": contextual_for, "prefix": prefix,
+    }))
+
+
+@mcp.tool()
+async def assetbank_options(export_skeleton_asset: str | None = None,
+                            use_cache: bool | None = None) -> str:
+    """Read or update AssetBankPlugin's AnimationOptions (skeleton and cache flags).
+
+    Omitted arguments leave the stored value unchanged; pass an empty string to
+    clear the default skeleton.
+    """
+    params = {}
+    if export_skeleton_asset is not None:
+        params["export_skeleton_asset"] = export_skeleton_asset
+    if use_cache is not None:
+        params["use_cache"] = use_cache
+    return format_result(await asyncio.to_thread(frosty_client.send_command, "assetbank_options", params))
+
+
+@mcp.tool()
+async def assetbank_cache(action: str = "stats", state_path: str = "", map_path: str = "") -> str:
+    """Read or write AssetBankPlugin AntRef caches (action: stats, read, write)."""
+    return format_result(await asyncio.to_thread(frosty_client.send_command, "assetbank_cache", {
+        "action": action, "state_path": state_path, "map_path": map_path,
+    }))
+
+
+@mcp.tool()
+async def assetbank_resolve_ref(guid: str = "", bank_id: str = "") -> str:
+    """Resolve a GUID through AntRefTable (including InternalRefs mapping)."""
+    return format_result(await asyncio.to_thread(frosty_client.send_command, "assetbank_resolve_ref", {
+        "guid": guid, "bank_id": bank_id,
+    }))
+
+
+@mcp.tool()
+async def assetbank_get_tree(bank_id: str = "", id: str = "", name: str = "",
+                             forward_depth: int = 2, backward_depth: int = 1, limit: int = 200) -> str:
+    """Build the outgoing/incoming AntAsset reference tree around one asset."""
+    return format_result(await asyncio.to_thread(frosty_client.send_command, "assetbank_get_tree", {
+        "bank_id": bank_id, "id": id, "name": name,
+        "forward_depth": forward_depth, "backward_depth": backward_depth, "limit": limit,
     }))
 
 

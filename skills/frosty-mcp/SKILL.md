@@ -5,8 +5,8 @@ description: Use the Frosty Editor MCP bridge to inspect and edit Frostbite EBX 
 
 # Frosty Editor MCP
 
-Wraps a running Frosty Editor through a named pipe. 162 tools. The bridge reports version
-2.3.20 through `capabilities`; this file describes that build.
+Wraps a running Frosty Editor through a named pipe. 181 tools. The bridge reports version
+2.4.1 through `capabilities`; this file describes that build.
 
 ## Servers and prerequisites
 
@@ -331,6 +331,47 @@ earlier component had.
 - `create_lua_runner_component`: add LuaRunnerScriptEntityData and bind it.
 - `setup_lua`: full pipeline: create the asset, add the component, compile the body.
 - `get_lua_guid_name`: BF1-style entrypoint name for a Lua asset.
+
+### AssetBankPlugin (AntState and AssetBank animations)
+
+Requires AssetBankPlugin. `capabilities().assetbank` reports `variant` (`bfn` or `legacy`)
+and which operations exist. The legacy 1.0.6.3 plugin is read/export only: write tools
+return `NOT_SUPPORTED` there. Bank contexts live in the bridge until `assetbank_close`
+or an editor restart.
+
+- `assetbank_load`: load a bank from an EBX asset (`kind: "ebx"`; AntStateAsset uses
+  StreamingGuid chunk or same-name RES, AntAnimationSetAsset uses AssetBankResource),
+  a RES by name/rid, or a chunk GUID. Returns `bank_id`; the last loaded becomes current.
+- `assetbank_list_loaded` / `assetbank_close`: inspect or drop contexts.
+- `assetbank_list_assets`: list DataNames entries with IDs, types, controllers and
+  display names; supports query/type/offset/limit.
+- `assetbank_get_asset`: metadata and fields; large arrays summarize after `max_items`.
+- `assetbank_get_property`: dotted path with bracketed indices (`Tracks[0].Name`).
+- `assetbank_set_property`: BfN only. `value` is JSON and converts to the existing
+  field type; 16-hex string keys also accept dashed GUIDs. Marks dirty; call
+  `assetbank_save` to serialize and write. `assetbank_save` reports section sizes and
+  writes through `ModifyRes`/`ModifyChunk`; it never saves the project.
+- `assetbank_duplicate`: BfN only. Copy with a new key/GUID and `_copy` name, append the
+  serialized section and patch the header; call `assetbank_save` to write.
+- `assetbank_dump_text`: write the readable metadata dump of all assets in a bank.
+- `assetbank_export_animations`: export AnimationAsset entries as `.seanim` or `.smd`.
+  `skeleton` is an EBX name, or falls back to `assetbank_options`; filter by
+  `asset_ids`, `names` or `type`. Unsupported animation classes are reported as skipped.
+- `assetbank_import_animation`: BfN only. Import FBX/DAE/GLTF into a VbrAnimationAsset
+  through AssimpNet and the plugin's AnimationImporter, then parse and write the bank.
+- `assetbank_list_anim_assets` / `assetbank_edit_anim_assets`: inspect or patch the
+  asset keys stored on an ActorControllerAsset track; edits write immediately.
+- `assetbank_load_reference_banks`: populate AntRefTable from `banks` (EBX or RES
+  names), `bundles`/`bundle`, `contextual_for` (same-path bundles), or `all_bundles`/
+  `prefix` (slow). Needed before GetChannels can resolve channels for export.
+- `assetbank_options`: read or set AnimationOptions (`export_skeleton_asset`, `use_cache`).
+- `assetbank_cache`: `stats`, `read` or `write` AntRef cache files, defaulting to
+  `Caches/<profile>_antstate.cache` and `<profile>_antref.cache`.
+- `assetbank_resolve_ref`: resolve GUIDs through AntRefTable and InternalRefs.
+- `assetbank_get_tree`: outgoing and incoming AntAsset references with field names.
+
+These tools commit directly, not through two-phase commit. If dirty property edits exist,
+duplicate, import and ActorController edits refuse with `PENDING_EDITS` until saved.
 
 ### Schematic channels
 - `create_schematic_channel_asset`: duplicate a channel template, then fill it.
@@ -997,6 +1038,10 @@ Tools that need a plugin refuse with `PLUGIN_MISSING` when it is absent. Confirm
 - AdvancedBundleEditorPlugin: `advanced_*`, `completely_*`, `create_advanced_bundle`,
   `validate_bundle_add`. The `advanced_*` pair accepts `allow_fallback` to degrade to the
   smart variants; the rest simply fail.
+- AssetBankPlugin: all `assetbank_*` tools. BfN variant supports read, edit, save,
+  duplicate, import and ActorController edits; the legacy variant supports loading,
+  inspection, reference loading and SEAnim/SMD export. `capabilities().assetbank`
+  reports the active feature set.
 
 ## Cautions
 

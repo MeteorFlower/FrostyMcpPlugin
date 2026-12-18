@@ -186,6 +186,27 @@ namespace FrostyMcpPlugin.Bridge
                 ["list_registered_node_types"] = McpAdvancedHandlers.ListRegisteredNodeTypes,
                 ["validate_connections"] = McpAdvancedHandlers.ValidateConnections,
 
+                // AssetBankPlugin (AntState / AssetBank animations)
+                ["assetbank_load"] = McpAssetBankHandlers.Load,
+                ["assetbank_list_loaded"] = McpAssetBankHandlers.ListLoaded,
+                ["assetbank_close"] = McpAssetBankHandlers.Close,
+                ["assetbank_list_assets"] = McpAssetBankHandlers.ListAssets,
+                ["assetbank_get_asset"] = McpAssetBankHandlers.GetAsset,
+                ["assetbank_get_property"] = McpAssetBankHandlers.GetProperty,
+                ["assetbank_set_property"] = McpAssetBankHandlers.SetProperty,
+                ["assetbank_save"] = McpAssetBankHandlers.Save,
+                ["assetbank_duplicate"] = McpAssetBankHandlers.DuplicateAsset,
+                ["assetbank_dump_text"] = McpAssetBankHandlers.DumpText,
+                ["assetbank_export_animations"] = McpAssetBankHandlers.ExportAnimations,
+                ["assetbank_import_animation"] = McpAssetBankHandlers.ImportAnimation,
+                ["assetbank_list_anim_assets"] = McpAssetBankHandlers.ListAnimAssets,
+                ["assetbank_edit_anim_assets"] = McpAssetBankHandlers.EditAnimAssets,
+                ["assetbank_load_reference_banks"] = McpAssetBankHandlers.LoadReferenceBanks,
+                ["assetbank_options"] = McpAssetBankHandlers.Options,
+                ["assetbank_cache"] = McpAssetBankHandlers.CacheTool,
+                ["assetbank_resolve_ref"] = McpAssetBankHandlers.ResolveRef,
+                ["assetbank_get_tree"] = McpAssetBankHandlers.GetTree,
+
                 // BF1 DevPlugin helpers
                 ["set_root_flags"] = McpBf1Handlers.SetRootFlags,
                 ["get_internal_pointer_ref"] = McpBf1Handlers.GetInternalPointerRef,
