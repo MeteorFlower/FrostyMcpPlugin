@@ -189,14 +189,154 @@ namespace FrostyMcpPlugin.Bridge
             return row;
         }
 
+        private sealed class ReferenceComparer : IEqualityComparer<object>
+        {
+            public static readonly ReferenceComparer Instance = new ReferenceComparer();
+
+            bool IEqualityComparer<object>.Equals(object x, object y)
+            {
+                return ReferenceEquals(x, y);
+            }
+
+            int IEqualityComparer<object>.GetHashCode(object obj)
+            {
+                return System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj);
+            }
+        }
+
         private static EbxAsset CloneEbxAsset(EbxAsset asset)
         {
+            EbxAsset clone;
             using (EbxBaseWriter writer = EbxBaseWriter.CreateWriter(new MemoryStream(), EbxWriteFlags.DoNotSort))
             {
                 writer.WriteAsset(asset);
                 byte[] buf = writer.ToByteArray();
                 using (EbxReader reader = EbxReader.CreateReader(new MemoryStream(buf)))
-                    return reader.ReadAsset<EbxAsset>();
+                    clone = reader.ReadAsset<EbxAsset>();
+            }
+            RemapCloneInstanceGuids(asset, clone);
+            return clone;
+        }
+
+        // Internal objects have no serialized GUID; the re-read clone numbers
+        // them by writer sort order instead of the source asset order. Match
+        // the two graphs structurally and restore the source instance GUIDs so
+        // class_guid callers hit the same object on the clone.
+        private static void RemapCloneInstanceGuids(EbxAsset original, EbxAsset clone)
+        {
+            if (original == null || clone == null)
+                return;
+
+            var map = new Dictionary<object, object>(ReferenceComparer.Instance);
+            var queue = new Queue<KeyValuePair<object, object>>();
+            Action<object, object> link = (from, to) =>
+            {
+                if (from == null || to == null || map.ContainsKey(from))
+                    return;
+                map[from] = to;
+                queue.Enqueue(new KeyValuePair<object, object>(from, to));
+            };
+
+            link(original.RootObject, clone.RootObject);
+
+            var cloneExported = new Dictionary<Guid, object>();
+            foreach (object cloneObj in clone.Objects)
+            {
+                try
+                {
+                    AssetClassGuid g = ((dynamic)cloneObj).GetInstanceGuid();
+                    if (g.IsExported && g.ExportedGuid != Guid.Empty && !cloneExported.ContainsKey(g.ExportedGuid))
+                        cloneExported[g.ExportedGuid] = cloneObj;
+                }
+                catch { }
+            }
+            foreach (object origObj in original.Objects)
+            {
+                try
+                {
+                    AssetClassGuid g = ((dynamic)origObj).GetInstanceGuid();
+                    object match;
+                    if (g.IsExported && g.ExportedGuid != Guid.Empty && cloneExported.TryGetValue(g.ExportedGuid, out match))
+                        link(origObj, match);
+                }
+                catch { }
+            }
+
+            while (queue.Count > 0)
+            {
+                KeyValuePair<object, object> pair = queue.Dequeue();
+                PairEbxValue(pair.Key, pair.Value, link, 0);
+            }
+
+            foreach (KeyValuePair<object, object> kv in map)
+            {
+                try
+                {
+                    AssetClassGuid originalGuid = ((dynamic)kv.Key).GetInstanceGuid();
+                    ((dynamic)kv.Value).SetInstanceGuid(new AssetClassGuid(originalGuid.ExportedGuid, originalGuid.InternalId));
+                }
+                catch { }
+            }
+        }
+
+        private static void PairEbxValue(object original, object clone, Action<object, object> link, int depth)
+        {
+            if (original == null || clone == null || depth > 32)
+                return;
+            Type type = original.GetType();
+            if (type.IsPrimitive || type.IsEnum || original is string || original is Guid || original is decimal)
+                return;
+
+            if (original is PointerRef originalPtr && clone is PointerRef clonePtr)
+            {
+                if (originalPtr.Type == PointerRefType.Internal && clonePtr.Type == PointerRefType.Internal &&
+                    originalPtr.Internal != null && clonePtr.Internal != null)
+                    link(originalPtr.Internal, clonePtr.Internal);
+                return;
+            }
+
+            IList originalList = original as IList;
+            IList cloneList = clone as IList;
+            if (originalList != null && cloneList != null)
+            {
+                int count = Math.Min(originalList.Count, cloneList.Count);
+                for (int i = 0; i < count; i++)
+                    PairEbxValue(originalList[i], cloneList[i], link, depth + 1);
+                return;
+            }
+
+            IEnumerable originalEnum = original as IEnumerable;
+            IEnumerable cloneEnum = clone as IEnumerable;
+            if (originalEnum != null && cloneEnum != null)
+            {
+                IEnumerator a = originalEnum.GetEnumerator();
+                IEnumerator b = cloneEnum.GetEnumerator();
+                while (a.MoveNext() && b.MoveNext())
+                    PairEbxValue(a.Current, b.Current, link, depth + 1);
+                return;
+            }
+
+            string ns = type.Namespace ?? "";
+            if (!ns.StartsWith("FrostySdk.Ebx"))
+                return;
+
+            foreach (PropertyInfo pi in type.GetProperties(BindingFlags.Public | BindingFlags.Instance))
+            {
+                if (pi.GetIndexParameters().Length != 0 || !pi.CanRead)
+                    continue;
+                object ov;
+                object cv;
+                try { ov = pi.GetValue(original, null); } catch { continue; }
+                try { cv = pi.GetValue(clone, null); } catch { continue; }
+                PairEbxValue(ov, cv, link, depth + 1);
+            }
+            foreach (FieldInfo fi in type.GetFields(BindingFlags.Public | BindingFlags.Instance))
+            {
+                object ov;
+                object cv;
+                try { ov = fi.GetValue(original); } catch { continue; }
+                try { cv = fi.GetValue(clone); } catch { continue; }
+                PairEbxValue(ov, cv, link, depth + 1);
             }
         }
 
@@ -388,31 +528,61 @@ namespace FrostyMcpPlugin.Bridge
             }
         }
 
-        private static object DiffEbxCore(JObject p, EbxAssetEntry entry)
+        private static EbxAsset GetVanillaEbx(EbxAssetEntry entry)
         {
-            EbxAsset modified = App.AssetManager.GetEbx(entry);
-
             // getUnmodifiedData only bypasses ModifiedEntry.DataObject; saved edits
             // live in ModifiedEntry.Data, which GetAsset prefers. Hide the entry for
             // that single read, and only when the saved bytes would shadow vanilla.
-            EbxAsset original;
             if (entry.ModifiedEntry?.Data != null)
             {
                 ModifiedAssetEntry stash = entry.ModifiedEntry;
                 entry.ModifiedEntry = null;
                 try
                 {
-                    original = App.AssetManager.GetEbx(entry);
+                    return App.AssetManager.GetEbx(entry);
                 }
                 finally
                 {
                     entry.ModifiedEntry = stash;
                 }
             }
-            else
+            return App.AssetManager.GetEbx(entry, true);
+        }
+
+        internal static bool EbxDataMatchesVanilla(EbxAssetEntry entry, EbxAsset modified)
+        {
+            if (entry == null || modified == null)
+                return false;
+            try
             {
-                original = App.AssetManager.GetEbx(entry, true);
+                return McpHandlers.InvokeOnUi(() =>
+                {
+                    EbxAsset original = GetVanillaEbx(entry);
+                    if (original == null)
+                        return false;
+                    Dictionary<string, int> modCounts = CountLines(ToYamlLines(modified));
+                    Dictionary<string, int> origCounts = CountLines(ToYamlLines(original));
+                    if (modCounts.Count != origCounts.Count)
+                        return false;
+                    foreach (KeyValuePair<string, int> kv in modCounts)
+                    {
+                        int originalCount;
+                        if (!origCounts.TryGetValue(kv.Key, out originalCount) || originalCount != kv.Value)
+                            return false;
+                    }
+                    return true;
+                });
             }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static object DiffEbxCore(JObject p, EbxAssetEntry entry)
+        {
+            EbxAsset modified = App.AssetManager.GetEbx(entry);
+            EbxAsset original = GetVanillaEbx(entry);
             if (original == null)
                 return McpHandlers.Error("No unmodified data available for this asset", "NO_VANILLA_DATA");
 

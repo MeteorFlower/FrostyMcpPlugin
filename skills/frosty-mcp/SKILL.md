@@ -6,7 +6,7 @@ description: Use the Frosty Editor MCP bridge to inspect and edit Frostbite EBX 
 # Frosty Editor MCP
 
 Wraps a running Frosty Editor through a named pipe. 181 tools. The bridge reports version
-2.4.1 through `capabilities`; this file describes that build.
+2.4.2 through `capabilities`; this file describes that build.
 
 ## Servers and prerequisites
 
@@ -46,8 +46,10 @@ and a `plan` object. Nothing has been applied at that point.
 
 Calling the *identical* tool again with `commit: true` executes the stored plan. The second
 call must be the **immediately next** call, must be the **same tool**, and must have
-**deep-equal parameters** (only `commit` may differ). Any other call in between, a client
-disconnect, or 10 minutes of idle time discards the plan and yields `COMMIT_REQUIRED`.
+**deep-equal parameters** (only `commit` may differ). Pending plans are per connection, so
+any other call on the same connection in between, a client disconnect, or 10 minutes of
+idle time discards the plan and yields `COMMIT_REQUIRED`; another client's call does not
+discard yours.
 
 Two-phase tools: `delete_bundle`, `revert_asset`, `revert_all`, `remove_from_bundle`,
 `remove_from_bundle_smart`, `remove_from_network_registry`, `remove_component`,
@@ -64,12 +66,15 @@ Read `plan` before committing: it lists the resolved members, indices, counts an
 - `list_profiles`: which editors are listening, and which pipe this server uses.
 - `use_profile`: point later calls at one editor, or return to auto detection.
 - `capabilities`: profile, project-open flag, plugin availability, localization DB.
+- `open_asset`: select and open an EBX, RES or chunk entry in the editor.
 - `get_editor_info`: profile, packs, EBX count, dirty count, SDK version, selection.
 - `get_selected_asset`: the Data Explorer selection and the opened editor tab.
 - `get_log`: tail of the editor log (`max_chars`, `total_length`, `truncated`).
 
 ### Project lifecycle
 - `get_project_info`: display name, filename, profile, dirty flag, ModSettings summary.
+- `get_mod_settings` / `set_mod_settings`: read or update ModSettings fields.
+- `export_mod`: write a `.fbmod` from the open project.
 - `save_project`: save to the current filename; also refreshes explorers and title.
 - `save_project_as`: save under a new `.fbproject` path and switch to it.
 - `save_project_copy`: write a copy, leaving the open project and its dirty flag alone.
@@ -108,7 +113,7 @@ Read `plan` before committing: it lists the resolved members, indices, counts an
 - `search_ebx_fields`: find field names or values inside any component or connection.
 - `get_ebx_field` / `set_ebx_field`: one field, addressed by `class_guid`, `index`, or
   `component_type` + `type_index`. A value stored as a `BoxedValue` is returned unwrapped
-  as `{"boxed_type": ..., "array_type": ..., "value": ...}`.
+  as `{"boxed_type": ..., "type_name": ..., "array_type": ..., "value": ...}`.
   `$PropertyConnections[0].SourceField` style paths reach
   connections. An external PointerRef that names only the asset takes its class GUID from
   the field's declared base type rather than defaulting to the target root; several
@@ -144,8 +149,12 @@ Read `plan` before committing: it lists the resolved members, indices, counts an
   resource-backed asset goes through `duplicate_deep`.
 - `duplicate_deep`: copy through DuplicationPlugin's per-type extensions, which also copy
   the linked RES and chunks, then renumber every exported object GUID the same way.
-  NewWaveAsset is the exception: its GUIDs stay as the duplication extension made them,
-  because the sound resource and bank key are derived from them.
+  `copy_bundles` defaults to false: inherited source `AddedBundles` (and chunk super
+  bundles) are cleared on the new EBX, linked RES and chunks so the duplicate starts in
+  only the bundles you add later; pass `copy_bundles: true` to keep them. Textured copies
+  also copy the source chunk's logical and range metadata. NewWaveAsset is the exception
+  for GUIDs: its GUIDs stay as the duplication extension made them, because the sound
+  resource and bank key are derived from them.
 - `revert_asset`: undo edits on one EBX/RES/chunk. It re-reads the asset afterwards and
   reports `was_modified` and `verified_clean`; an asset that is still modified returns
   `REVERT_INCOMPLETE` instead of a bare success. On the project's localization database
@@ -237,11 +246,11 @@ Read `plan` before committing: it lists the resolved members, indices, counts an
 - `create_struct`: new struct value, optionally appended to a list.
 - `clipboard_paste_object`: paste a copied object graph with regenerated GUIDs.
 
-`create_component`, `duplicate_component` and `create_ebx_class` also verify their own
-result, unlike `clipboard_paste_object`. The asset is saved and the array is read back; an
-object the serializer discarded is taken back out and the call returns
-`OBJECT_NOT_PERSISTED` instead of reporting success, and a generated GUID that already
-exists removes the new object and returns `GUID_COLLISION`.
+`create_component`, `duplicate_component`, `create_ebx_class` and `clipboard_paste_object`
+all verify their own result. The asset is saved and the array is read back; an object the
+serializer discarded is taken back out and the call returns `OBJECT_NOT_PERSISTED` (or
+`PASTE_NOT_PERSISTED` for clipboard paste) instead of reporting success, and a generated
+GUID that already exists removes the new object and returns `GUID_COLLISION`.
 
 Every object added by `create_component`, `duplicate_component`, `create_ebx_class` or
 `clipboard_paste_object` is numbered automatically. Do not fill these fields yourself:
@@ -334,9 +343,12 @@ earlier component had.
 
 ### AssetBankPlugin (AntState and AssetBank animations)
 
-Requires AssetBankPlugin. `capabilities().assetbank` reports `variant` (`bfn` or `legacy`)
-and which operations exist. The legacy 1.0.6.3 plugin is read/export only: write tools
-return `NOT_SUPPORTED` there. Bank contexts live in the bridge until `assetbank_close`
+Requires AssetBankPlugin. `capabilities().assetbank` reports `variant` (`bfn`, `legacy`
+or `unknown` when the plugin loaded but neither Bank type exists) and which operations
+exist; when the plugin is absent it is only `{loaded: false}`. The legacy 1.0.6.3 plugin
+supports loading, inspection, reference loading and SEAnim/SMD export; its write tools
+return `NOT_SUPPORTED`. Both ActorController tools (`assetbank_list_anim_assets` and
+`assetbank_edit_anim_assets`) require the BfN variant. Bank contexts live in the bridge until `assetbank_close`
 or an editor restart.
 
 - `assetbank_load`: load a bank from an EBX asset (`kind: "ebx"`; AntStateAsset uses
@@ -356,7 +368,10 @@ or an editor restart.
 - `assetbank_dump_text`: write the readable metadata dump of all assets in a bank.
 - `assetbank_export_animations`: export AnimationAsset entries as `.seanim` or `.smd`.
   `skeleton` is an EBX name, or falls back to `assetbank_options`; filter by
-  `asset_ids`, `names` or `type`. Unsupported animation classes are reported as skipped.
+  `asset_ids`, `names` or `type`. Non-animation assets are skipped (`skipped` carries
+  reasons such as `not_animation_asset`, `no_channels`, `convert_to_internal_null` or
+  `asset_not_found`); exceptions while exporting an AnimationAsset go to `errors` with
+  `error_count`.
 - `assetbank_import_animation`: BfN only. Import FBX/DAE/GLTF into a VbrAnimationAsset
   through AssimpNet and the plugin's AnimationImporter, then parse and write the bank.
 - `assetbank_list_anim_assets` / `assetbank_edit_anim_assets`: inspect or patch the
@@ -419,6 +434,20 @@ code; messages change.
 | `NOT_EXPORTED` | The edit would not reach a `.fbmod` (vanilla bundle metadata) |
 | `NOT_LAST_BUNDLE` | Only the newest added bundle can be deleted |
 | `NOT_SUPPORTED_PROFILE` | Tool only works on a specific game profile |
+| `NOT_SUPPORTED` | The loaded optional plugin variant or operation is not supported |
+| `PENDING_EDITS` | Unsaved AssetBank property edits block duplicate, import or ActorController edit |
+| `NO_BANK` | No AssetBank context is loaded; call `assetbank_load` first |
+| `NOT_IN_BANK` | AntAsset is not part of the selected bank context |
+| `AMBIGUOUS_ASSET` | AntAsset name matches several entries; pass `id` |
+| `PATH_NOT_FOUND` | AntAsset property path does not exist |
+| `SECTION_NOT_FOUND` | AssetBank binary section for the asset was not found |
+| `INVALID_VALUE` | Value cannot be converted to the existing property type |
+| `SKELETON_REQUIRED` | `assetbank_export_animations` has no skeleton argument or stored option |
+| `PASTE_NOT_PERSISTED` | Clipboard paste rolled back because the array slot did not persist |
+| `BATCH_ROLLED_BACK` | `batch_set_field` item failed; all changes rolled back |
+| `CLONE_FAILED` | `batch_set_field` could not clone an asset |
+| `COMMIT_FAILED` | `batch_set_field` commit failed; nothing was written |
+| `METHOD_NOT_FOUND` | No route exists for that method name in this build |
 | `NOT_IMPLEMENTED` | This editor build has no such entry point |
 | `NOT_BROWSABLE` / `NO_BASE_TYPE` | A type field cannot be followed any further |
 | `NOT_A_BLUEPRINT` / `NOT_A_SOUND` | Asset type does not carry the arrays or scans asked for |
@@ -446,7 +475,7 @@ code; messages change.
 | `AMBIGUOUS_COMPONENT` | class GUID matches several components; pass `index` |
 | `UNSUPPORTED_ASSET_TYPE` | The asset type has no exporter path, for example `export_mesh` on a `RigidMeshAsset` |
 | `NO_VANILLA_DATA` / `EXPORT_EMPTY` / `INVALID_DDS` / `FORMAT_MISMATCH` | Export or import precondition failed |
-| `*_FAILED` | Operation-specific failure: `ADD_FAILED`, `REMOVE_FAILED`, `CREATE_FAILED`, `DUPLICATE_FAILED`, `EXPORT_FAILED`, `IMPORT_FAILED`, `SAVE_FAILED`, `SET_FAILED`, `GET_FAILED`, `LOAD_FAILED`, `OPEN_FAILED`, `REVERT_FAILED`, `DIFF_FAILED`, `DEPS_FAILED`, `LIST_FAILED`, `INFO_FAILED`, `VALIDATE_FAILED`, `PASTE_FAILED`, `RESOLVE_FAILED`, `REFRESH_FAILED`, `COMPILE_FAILED`, `DECOMPILE_FAILED`, `NEW_PROJECT_FAILED`, `MANAGE_FAILED`, `SET_FLAGS_FAILED`, `ENSURE_FAILED`, `PATH_FAILED`, `UPDATE_FAILED`, `INSERT_FAILED`, `MERGE_FAILED` |
+| `*_FAILED` | Operation-specific failure: `ADD_FAILED`, `REMOVE_FAILED`, `CREATE_FAILED`, `DUPLICATE_FAILED`, `EXPORT_FAILED`, `IMPORT_FAILED`, `SAVE_FAILED`, `SET_FAILED`, `GET_FAILED`, `LOAD_FAILED`, `OPEN_FAILED`, `REVERT_FAILED`, `DIFF_FAILED`, `DEPS_FAILED`, `LIST_FAILED`, `INFO_FAILED`, `VALIDATE_FAILED`, `PASTE_FAILED`, `RESOLVE_FAILED`, `REFRESH_FAILED`, `COMPILE_FAILED`, `DECOMPILE_FAILED`, `NEW_PROJECT_FAILED`, `MANAGE_FAILED`, `SET_FLAGS_FAILED`, `ENSURE_FAILED`, `PATH_FAILED`, `UPDATE_FAILED`, `INSERT_FAILED`, `MERGE_FAILED`, `TREE_FAILED`, `CACHE_FAILED`, `OPTIONS_FAILED`, `EDIT_FAILED`, `DUMP_FAILED` |
 
 `GUID_INCONSISTENT` is not an `error_code`. It only appears as a prefix inside `error`
 messages, and the code that comes back with it is `INVALID_PARAMS` or `ADD_FAILED`, so a
@@ -696,7 +725,7 @@ The `filter` argument is a case-insensitive substring over the whole serialised 
 
 **`selected_category` rewrites `category`.** When `selected_category` is 1 to 8 and no `category` text is supplied, `set_mod_settings` assigns `ModCategories[selectedCategory]` into `settings.Category`, replacing whatever custom string was there. Because `selected_category` persists to neither file and `category` does, the only lasting effect of that call can be the category rewrite. Read `settings.category` in the reply before saving.
 
-**`set_mod_settings` can half apply and cannot clear images.** All validation runs before any assignment, but the assignments themselves are sequential inside one try, so a `SET_FAILED` from a later setter leaves the earlier fields changed. Paths beyond index 3 in `screenshot_paths` are dropped by the `i < 4` loop with no warning, an empty string keeps the old screenshot instead of removing it, and no argument clears an icon. Confirm with the returned `settings` object and its `screenshots` count.
+**`set_mod_settings` can half apply and cannot clear images.** All validation runs before any assignment, but the assignments themselves are sequential inside one try, so a `SET_FAILED` from a later setter leaves the earlier fields changed. Paths beyond index 3 in `screenshot_paths_json` are dropped by the `i < 4` loop with no warning, an empty string keeps the old screenshot instead of removing it, and no argument clears an icon. Confirm with the returned `settings` object and its `screenshots` count.
 
 **`get_log` only ever returns the tail.** The handler takes `text.Substring(totalLength - maxChars)` and offers no offset, so with `truncated: true` the earlier lines, which often hold the cause, cannot be retrieved in that call or later once the log has grown. A `max_chars` below 1 is silently replaced by 20000 instead of meaning zero. Capture `total_length` and call again promptly if you need the window that contains the failure.
 
@@ -706,7 +735,7 @@ The `filter` argument is a case-insensitive substring over the whole serialised 
 
 **A clean reference validation result is weaker than it looks.** Names in `names` that do not resolve are skipped silently, so a call where every name is a typo returns `success: true`, `scanned_assets: 0`, `issue_count: 0` and `truncated: false`. Even when it does scan, an external pointer is only checked with `GetEbxEntry(fileGuid) == null`; the target class GUID inside that file is never looked up, so a component that no longer exists in the target file still passes. Pointers whose file GUID is empty are skipped outright, and the recursive walk stops at depth 4 with no counter. Read `scanned_assets`, `unscanned_assets` and the resolved names before quoting `issue_count: 0`.
 
-**A clipboard paste reports success even when the object never landed in an array.** After `targetAsset.Update()` the handler returns `success: true` whether or not `TryAddPointer` succeeded for `Objects` and for the `Components` fallback; the only tell is `added_to_array: null`. The pasted object was already registered with `targetAsset.AddObject(copy)`, so the asset keeps an extra object that no array points at. Treat a null `added_to_array` as a failed paste and revert the asset.
+**A clipboard paste is verified and rolled back when it does not land.** The handler resolves the target array before copying (falling back to `Components` only when the root has no `Objects` list), rejects a wrong source type with `TYPE_MISMATCH`, only calls `AddObject` when the copy has an instance GUID, assigns component indices, and after `Update()` reads the array back. If the slot is null, dropped or the wrong type it rolls back and returns `PASTE_NOT_PERSISTED`; success is reported only when the slot persists. A failure of `TryAddPointer` itself can still leave `added_to_array: null`; treat that as a failed paste.
 
 **A smart bundle add reports success when it added only the membership.** Each resource branch resolves the RES or chunk and, when the lookup returns null, adds nothing and records nothing in `errors`; with the EBX membership added, the `NOT_MEMBER` guard does not fire, so the reply is `success: true` with `linked_count: 0`. This reply has no `warnings` key at all: sub-step failures arrive as `errors` and `error_count` with `success: false` and `error_code: "PARTIAL"`. Check `linked` against what the asset type needs (a texture needs its RES and an imported chunk) rather than trusting `success`.
 
@@ -730,7 +759,7 @@ The `filter` argument is a case-insensitive substring over the whole serialised 
 
 **The BF1 map bundle helper truncates its skip list and returns the asset as modified anyway.** The reply caps `skipped` at 50 entries while `skipped_count` is the true total, so compare the two before concluding what was already present. `modify_ebx` defaults to true and the `ModifyEbx` call runs after the loop regardless of `added_count`, so an asset that matched no map bundle at all, for example every name missing on a profile that does not ship BF1 levels, is still marked modified and then shows up in `project_stats` and in the next `.fbmod`. Pass `modify_ebx: false` when you only want to probe.
 
-**Every tool failure comes back as a successful JSON-RPC response.** `Dispatch` returns each handler result, including `success: false` and `METHOD_NOT_FOUND`, as the `result` member of an ordinary response; only an exception inside a handler becomes a JSON-RPC error (-32603, with no `error_code`). A client that only checks the transport for errors reads a refused write as a completed call. `METHOD_NOT_FOUND` is also absent from the documented error table and is what any name outside the router gets, including a name that belongs to a different build. The router map ignores case, but the commit gate compares the request name with the canonical tool name using `StringComparison.Ordinal`, so a preview and a commit sent with different case cannot pair.
+**Tool failures normally come back inside a successful JSON-RPC response, with five timeoutable scans as the exception.** `Dispatch` returns handler results, including `success: false` and `METHOD_NOT_FOUND`, as `result` of an ordinary response. An exception inside a handler becomes JSON-RPC error `-32603` with no `error_code`. Five tools (`list_connections`, `search_ebx_fields`, `find_pointer_references`, `find_references`, `research_component_usage`) run in a worker task with an outer wait of `max_scan_ms` (default 20000, clamped 1000 to 60000) plus 10 seconds; on expiry the bridge returns JSON-RPC error `-32000` with a `COMMAND_TIMEOUT:` message (Python maps it to `error_code: "RPC_ERROR"`, `rpc_code: -32000`) and the editor worker may still be running. A client that only checks the transport for errors reads a refused write as a completed call. `METHOD_NOT_FOUND` is also the code for any name outside the router, including one that belongs to a different build. The router map ignores case, but the commit gate compares the request name with the canonical tool name using `StringComparison.Ordinal`, so a preview and a commit sent with different case cannot pair.
 
 **`insert_ebx_item` is two phase like the other mutators.** The Python wrapper takes
 `commit` and forwards it, so the usual preview then commit sequence works. The plan echoes
@@ -769,7 +798,7 @@ for the owning asset and report `bank_keys_patched`; a resource whose key does n
 makes the game crash at `0x1408D8CE0` on first playback.
 
 **`set_mod_settings` only touches what you pass.** A field left out keeps its current value; an
-explicit empty string clears it. `selected_category = -1` means keep current. `screenshot_paths`
+explicit empty string clears it. `selected_category = -1` means keep current. `screenshot_paths_json`
 beyond index 3 are dropped without a warning, and no argument clears an icon. Confirm with the
 returned `settings` object and its `screenshots` count.
 
@@ -797,7 +826,7 @@ returned `settings` object and its `screenshots` count.
 
 **`get_asset_dependencies` sends `compact: false` and defeats the recursive default.** The Python wrapper defaults `compact` to `False` and always includes it, while the C# handler computes `compact = p.Value<bool?>("compact") ?? recursive`. With `recursive=True` and no `compact` argument the tool would return compact name, type and depth rows; through the wrapper it returns full serialized asset entries instead, which is larger, slower and not what the docstring describes. Set `compact=True` explicitly for graph walks. The `max_nodes` handling is the intended pattern: the wrapper omits the key when it is 0, so the C# default of 200 recursive and 2000 otherwise still applies.
 
-**`batch_set_field` forwards items raw, so routing and value encoding differ from the single tools.** Each item is passed through untouched, and the C# side picks `SetComponentProperty` whenever the item contains an `index` or `component_type` key at all. An item that carries the single tool's sentinel `"index": -1` is therefore routed to the component setter, which has no root fallback and no `$` connection path support, and fails where `set_ebx_field` would have succeeded. Values are also not JSON-decoded the way the single tools decode them, so quotes you add to protect a string survive into string-typed properties. The top-level `success` is true only when `failed_count` is zero, and the per-item rows carry only `name`, `path`, `success` and, on failure, `error` with `error_code`, so inspect `ok_count` and `results` after any partial failure.
+**`batch_set_field` is transactional; string values are JSON-decoded by the Python wrapper when valid JSON.** Each item is applied to a private clone of the asset and nothing is written unless every item succeeds and the commit step succeeds. Any item failure discards all clones and returns `success: false`, `ok_count: 0`, `failed_count: count`; rows that had succeeded before the failure are marked `BATCH_ROLLED_BACK`. A clone failure returns `CLONE_FAILED`; a commit exception returns `COMMIT_FAILED` with top-level `error` and nothing written. The C# side still picks `SetComponentProperty` whenever an item contains an `index` or `component_type` key at all, so an item carrying the single tool's sentinel `"index": -1` goes to the component setter, which has no root fallback and no `$` connection path support. Object class GUIDs in the clone are mapped back to the source asset's instance GUIDs, so a `class_guid` read before the batch hits the same internal object. The per-item rows carry `name`, `path`, `success`, and on failure `error` with `error_code`.
 
 **Python-only aliases silently pick one argument and discard the other.** Several wrappers merge parameters before sending: `search_ebx` sends `query or name`, `list_network_registry` sends `registry or name`, `get_chunk_entry`, `export_chunk` and `import_chunk` send both `id` and `guid` cross-filled, `setup_lua` sends `lua_name or new_name` and `blueprint or host`, and `hash_string` falls back to `value` only when `text` is empty. If both arguments are supplied with different values, the C# side reads them in its own order, which is `query` before `name`, `registry` before `name`, and `id` before `guid`, so the first one wins with no warning. The reply echoes the name or id that was actually used; compare it against what you meant before trusting the result.
 
@@ -898,9 +927,7 @@ file**; the reply lists the replaced component GUIDs in `changed_class_guids` an
 still pointing at the old ones in `affected_assets`. `data_only: false` adopts the file's
 file GUID, so it is two-phase and refuses with `GUID_MISMATCH` if the identity would split.
 
-**Bundle names are case-insensitive on input but exact on lookup.** Every bundle tool
-resolves the name (exact first, then case-insensitive) and returns the canonical `bundle`
-name; report that one, not what you typed.
+**Bundle names are case-insensitive on input, and not every tool echoes the canonical name.** Plain and smart add/remove tools (`add_to_bundle`, `remove_from_bundle`, `add_to_bundle_smart`, `remove_from_bundle_smart`, `list_bundle_contents`, `batch_add_to_bundle`, `remove_from_network_registry`) lowercase the input before resolving and echo that lowercased string in `bundle`; tools that return `BundleEntry.Name` (such as `advanced_*`, `bundle_closure_check`, `check_asset_ready`) give the canonical spelling. Compare `bundle_id` or use `list_bundles` when the exact spelling matters.
 
 **`create_bundle` may not have created anything.** `AddBundle` returns the existing entry
 when the name is taken, so read `existing`, `created`, `type_matches` and `super_matches`.
@@ -934,7 +961,13 @@ Some tools walk the whole asset database. They are bounded and say so:
 - `check_guid_invariants` scans at most `max_scan` assets (default 5000) and reports
   `candidate_count`, `scan_truncated` and `load_failures`. Narrow with `query`, `added_only`
   or `names_json`, and sweep a large project in several calls.
-- `find_pointer_references` scans at most `max_scan` assets (default 3000), paged.
+- `find_pointer_references` scans at most `max_scan` assets (default 3000), paged. It and
+  `find_references` stop on `max_scan_ms` (default 20000) and report `budget_expired` and
+  `scan_ms`; only these two Python wrappers expose `max_scan_ms`.
+- `list_connections`, `search_ebx_fields` and `research_component_usage` use the bridge's
+  fixed 20 second `max_scan_ms` budget through MCP and can return `COMMAND_TIMEOUT`
+  (JSON-RPC `-32000`) after `budget + 10` seconds if a single callback blocks; see the
+  scan-timeout note under Easy to get wrong.
 - `registry_gap` checks at most `max_registries` discovered registries (default 8). A
   large profile can hold thousands of `NetworkRegistryAsset` entries, so
   `registries_checked` lists what was compared and `registries_skipped` says how many were
@@ -1039,8 +1072,9 @@ Tools that need a plugin refuse with `PLUGIN_MISSING` when it is absent. Confirm
   `validate_bundle_add`. The `advanced_*` pair accepts `allow_fallback` to degrade to the
   smart variants; the rest simply fail.
 - AssetBankPlugin: all `assetbank_*` tools. BfN variant supports read, edit, save,
-  duplicate, import and ActorController edits; the legacy variant supports loading,
-  inspection, reference loading and SEAnim/SMD export. `capabilities().assetbank`
+  duplicate, import and both ActorController tools; the legacy variant supports loading,
+  inspection, reference loading and SEAnim/SMD export, while `assetbank_list_anim_assets`
+  and `assetbank_edit_anim_assets` return `NOT_SUPPORTED`. `capabilities().assetbank`
   reports the active feature set.
 
 ## Cautions

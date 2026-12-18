@@ -259,7 +259,10 @@ namespace FrostyMcpPlugin.Bridge
                     added.Add(SerializeNetRef(pr, -1));
                 }
 
-                App.AssetManager.ModifyEbx(entry.Name, asset);
+                if (added.Count > 0)
+                    App.AssetManager.ModifyEbx(entry.Name, asset);
+                else
+                    McpHandlers.ClearStaleDirty(entry);
                 return new Dictionary<string, object>
                 {
                     ["success"] = true,
@@ -347,13 +350,25 @@ namespace FrostyMcpPlugin.Bridge
                         removed.Add(SerializeNetRef(root.Objects[idx], idx));
                         root.Objects.RemoveAt(idx);
                     }
-                    App.AssetManager.ModifyEbx(entry.Name, asset);
+                    bool returnedToVanilla = McpProjectTools.EbxDataMatchesVanilla(entry, asset);
+                    if (returnedToVanilla)
+                    {
+                        entry.ClearModifications();
+                        if (entry.IsModified)
+                            entry.IsDirty = true;
+                        McpHandlers.ClearStaleDirty(entry);
+                    }
+                    else
+                    {
+                        App.AssetManager.ModifyEbx(entry.Name, asset);
+                    }
                     return new Dictionary<string, object>
                     {
                         ["success"] = true,
                         ["registry"] = entry.Name,
                         ["removed_count"] = removed.Count,
-                        ["removed"] = removed
+                        ["removed"] = removed,
+                        ["returned_to_vanilla"] = returnedToVanilla
                     };
                 }
                 catch (Exception ex)

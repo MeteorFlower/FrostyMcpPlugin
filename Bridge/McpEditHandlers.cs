@@ -530,6 +530,8 @@ namespace FrostyMcpPlugin.Bridge
                     }
 
                     App.AssetManager.RevertAsset(entry, dataOnly);
+                    if (!dataOnly)
+                        McpHandlers.ClearStaleDirty(entry);
 
                     // RevertAsset is a no-op when the entry is not modified, and a
                     // silent failure is indistinguishable from success. Read the
@@ -957,13 +959,14 @@ namespace FrostyMcpPlugin.Bridge
                 ["asset"] = entry.Name,
                 ["bundle"] = bundleName,
                 ["bundle_id"] = bid,
-                ["remaining_effective_bundles"] = entry.EnumerateBundles().Count() - 1
+                ["remaining_effective_bundles"] = entry.EnumerateBundles().Count() - entry.AddedBundles.Count(x => x == bid)
             };
 
             return McpCommit.Require("remove_from_bundle", p, plan, () =>
             {
-                entry.AddedBundles.Remove(bid);
-                entry.IsDirty = true;
+                while (entry.AddedBundles.Remove(bid)) { }
+                entry.IsDirty = entry.IsModified;
+                McpHandlers.ClearStaleDirty(entry);
                 return new Dictionary<string, object>
                 {
                     ["success"] = true,

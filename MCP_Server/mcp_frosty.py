@@ -516,7 +516,7 @@ mcp = FastMCP(
     MCP_SERVER_NAME,
     instructions=(
         "Frosty Editor MCP bridge v"
-        + os.environ.get("FROSTY_MCP_VERSION", "2.4.1")
+        + os.environ.get("FROSTY_MCP_VERSION", "2.4.2")
         + ". Tools that take a commit parameter are two-phase: the first call "
         "returns would_change + plan, and repeating the identical call with "
         "commit=true executes it. Tools without commit apply immediately. "
@@ -1182,12 +1182,16 @@ async def create_ebx(name: str = "", type: str = "", bundle: str = "") -> str:
 
 @mcp.tool()
 async def revert_asset(kind: str = "ebx", name: str = "", guid: str = "", id: str = "",
-                 res_rid: str = "", data_only: bool = False, commit: bool = False) -> str:
+                 res_rid: str = "", data_only: bool = False, revert_strings: bool = False,
+                 commit: bool = False) -> str:
     """Revert modifications on an ebx/res/chunk asset.
 
     First call returns would_change; call again with commit=True to execute.
+    On the localization database pass revert_strings=True to revert edited
+    strings together with the EBX.
     """
-    params = {"kind": kind, "name": name, "guid": guid or id, "id": id, "data_only": data_only}
+    params = {"kind": kind, "name": name, "guid": guid or id, "id": id,
+              "data_only": data_only, "revert_strings": revert_strings}
     if res_rid:
         params["res_rid"] = res_rid
     params["commit"] = commit
@@ -2647,14 +2651,17 @@ async def duplicate_deep(
     guid: str = "",
     new_name: str = "",
     new_type: str = "",
+    copy_bundles: bool = False,
 ) -> str:
     """Deep-duplicate EBX via DuplicationPlugin (Mesh/Texture/Atlas/SVG/Sound/Lua extensions + linked res/chunk).
 
     Args:
         new_name: Full new asset path (e.g. 'mod/my_mesh').
         new_type: Optional create-as different SDK type (rare).
+        copy_bundles: Keep the source bundle memberships. Default False clears
+            the inherited AddedBundles on the new EBX and linked RES/chunks.
     """
-    params = {"name": name, "guid": guid, "new_name": new_name}
+    params = {"name": name, "guid": guid, "new_name": new_name, "copy_bundles": copy_bundles}
     if new_type:
         params["new_type"] = new_type
     return format_result(await asyncio.to_thread(frosty_client.send_command, "duplicate_deep", params))

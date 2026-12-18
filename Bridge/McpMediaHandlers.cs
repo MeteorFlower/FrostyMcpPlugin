@@ -1434,8 +1434,36 @@ namespace FrostyMcpPlugin.Bridge
                 if (newType == null)
                     newType = TypeLibrary.GetType(entry.Type);
 
+                bool copyBundles = p.Value<bool?>("copy_bundles") ?? false;
                 EbxAssetEntry newEntry = (EbxAssetEntry)InvokeCompat(
                     extension, "DuplicateAsset", entry, newName, createNew, newType);
+
+                var newGraph = new List<AssetEntry>();
+                CollectLinkedGraph(newEntry, newGraph, new HashSet<AssetEntry>());
+                int clearedBundleLinks = 0;
+                foreach (AssetEntry linkedEntry in newGraph)
+                {
+                    int count = linkedEntry.AddedBundles.Count;
+                    if (!copyBundles)
+                    {
+                        clearedBundleLinks += count;
+                        linkedEntry.AddedBundles.Clear();
+                        ChunkAssetEntry chunkEntry = linkedEntry as ChunkAssetEntry;
+                        if (chunkEntry != null)
+                            ClearChunkSuperBundles(chunkEntry);
+                    }
+                    else
+                    {
+                        DedupeIntList(linkedEntry.AddedBundles);
+                        ChunkAssetEntry chunkEntry = linkedEntry as ChunkAssetEntry;
+                        if (chunkEntry != null)
+                            DedupeChunkSuperBundles(chunkEntry);
+                    }
+                }
+
+                bool textureChunkRepaired = false;
+                if (TypeLibrary.IsSubClassOf(entry.Type, "TextureBaseAsset"))
+                    textureChunkRepaired = FixDuplicatedTextureChunkMetadata(entry, newEntry);
 
                 // DuplicationPlugin only renumbers the root object; renumber the
                 // whole graph so the copy cannot collide with its source at load.
@@ -1468,12 +1496,118 @@ namespace FrostyMcpPlugin.Bridge
                     ["new_name"] = newEntry.Name,
                     ["new_guid"] = newEntry.Guid.ToString(),
                     ["new_type"] = newEntry.Type,
+                    ["copy_bundles"] = copyBundles,
+                    ["cleared_bundle_links"] = clearedBundleLinks,
+                    ["texture_chunk_metadata_repaired"] = textureChunkRepaired,
                     ["entry"] = McpHandlers.SerializeEbxEntry(newEntry)
                 };
             }
             catch (Exception ex)
             {
                 return McpHandlers.Error(Unwrap(ex), "DUPLICATE_FAILED");
+            }
+        }
+
+        private static void CollectLinkedGraph(AssetEntry root, List<AssetEntry> entries, HashSet<AssetEntry> seen)
+        {
+            if (root == null || !seen.Add(root))
+                return;
+            entries.Add(root);
+            if (root.LinkedAssets == null)
+                return;
+            foreach (AssetEntry linked in root.LinkedAssets)
+                CollectLinkedGraph(linked, entries, seen);
+        }
+
+        private static void ClearChunkSuperBundles(ChunkAssetEntry chunk)
+        {
+            FieldInfo field = typeof(ChunkAssetEntry).GetField("AddedSuperBundles", BindingFlags.Public | BindingFlags.Instance);
+            if (field != null)
+            {
+                IList list = field.GetValue(chunk) as IList;
+                if (list != null)
+                    list.Clear();
+            }
+        }
+
+        private static void DedupeChunkSuperBundles(ChunkAssetEntry chunk)
+        {
+            FieldInfo field = typeof(ChunkAssetEntry).GetField("AddedSuperBundles", BindingFlags.Public | BindingFlags.Instance);
+            if (field != null)
+                DedupeIntList(field.GetValue(chunk) as List<int>);
+        }
+
+        private static void DedupeIntList(List<int> values)
+        {
+            if (values == null || values.Count < 2)
+                return;
+            var seen = new HashSet<int>();
+            int write = 0;
+            for (int i = 0; i < values.Count; i++)
+            {
+                if (seen.Add(values[i]))
+                    values[write++] = values[i];
+            }
+            if (write < values.Count)
+                values.RemoveRange(write, values.Count - write);
+        }
+
+        private static bool FixDuplicatedTextureChunkMetadata(EbxAssetEntry sourceEntry, EbxAssetEntry targetEntry)
+        {
+            try
+            {
+                EbxAsset sourceAsset = App.AssetManager.GetEbx(sourceEntry);
+                EbxAsset targetAsset = App.AssetManager.GetEbx(targetEntry);
+                if (sourceAsset == null || targetAsset == null)
+                    return false;
+                dynamic sourceRoot = sourceAsset.RootObject;
+                dynamic targetRoot = targetAsset.RootObject;
+                ResAssetEntry sourceRes = App.AssetManager.GetResEntry(Convert.ToUInt64(sourceRoot.Resource));
+                ResAssetEntry targetRes = App.AssetManager.GetResEntry(Convert.ToUInt64(targetRoot.Resource));
+                if (sourceRes == null || targetRes == null)
+                    return false;
+                Texture sourceTexture = App.AssetManager.GetResAs<Texture>(sourceRes);
+                Texture targetTexture = App.AssetManager.GetResAs<Texture>(targetRes);
+                if (sourceTexture == null || targetTexture == null)
+                    return false;
+                ChunkAssetEntry sourceChunk = App.AssetManager.GetChunkEntry(sourceTexture.ChunkId);
+                ChunkAssetEntry targetChunk = App.AssetManager.GetChunkEntry(targetTexture.ChunkId);
+                if (sourceChunk == null || targetChunk == null)
+                    return false;
+
+                uint logicalOffset = sourceChunk.LogicalOffset;
+                uint logicalSize = sourceChunk.LogicalSize;
+                uint rangeStart = sourceChunk.RangeStart;
+                uint rangeEnd = sourceChunk.RangeEnd;
+                if (sourceChunk.ModifiedEntry != null)
+                {
+                    if (logicalOffset == 0) logicalOffset = sourceChunk.ModifiedEntry.LogicalOffset;
+                    if (logicalSize == 0) logicalSize = sourceChunk.ModifiedEntry.LogicalSize;
+                    if (rangeStart == 0) rangeStart = sourceChunk.ModifiedEntry.RangeStart;
+                    if (rangeEnd == 0) rangeEnd = sourceChunk.ModifiedEntry.RangeEnd;
+                }
+                if (targetChunk.ModifiedEntry != null && targetChunk.ModifiedEntry.Data != null &&
+                    (rangeEnd == 0 || rangeEnd > (uint)targetChunk.ModifiedEntry.Data.Length))
+                    rangeEnd = (uint)targetChunk.ModifiedEntry.Data.Length;
+
+                targetChunk.LogicalOffset = logicalOffset;
+                targetChunk.LogicalSize = logicalSize;
+                targetChunk.RangeStart = rangeStart;
+                targetChunk.RangeEnd = rangeEnd;
+                targetChunk.FirstMip = sourceTexture.FirstMip;
+                if (targetChunk.ModifiedEntry != null)
+                {
+                    targetChunk.ModifiedEntry.LogicalOffset = logicalOffset;
+                    targetChunk.ModifiedEntry.LogicalSize = logicalSize;
+                    targetChunk.ModifiedEntry.RangeStart = rangeStart;
+                    targetChunk.ModifiedEntry.RangeEnd = rangeEnd;
+                    targetChunk.ModifiedEntry.FirstMip = sourceTexture.FirstMip;
+                }
+                return true;
+            }
+            catch
+            {
+                return false;
             }
         }
 
