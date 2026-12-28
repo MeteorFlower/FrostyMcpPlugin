@@ -6,7 +6,7 @@ description: Use the Frosty Editor MCP bridge to inspect and edit Frostbite EBX 
 # Frosty Editor MCP
 
 Wraps a running Frosty Editor through a named pipe. 181 tools. The bridge reports version
-2.4.2 through `capabilities`; this file describes that build.
+2.4.3 through `capabilities`; this file describes that build.
 
 ## Servers and prerequisites
 
@@ -546,9 +546,9 @@ page-length field means the array was capped; compare it with the paired count.
 before reporting "no problems found".
 
 **An empty `issues` list from `validate_connections` can mean the scan broke.** Check
-`scan_error_count` and `SCAN_INCOMPLETE`. Interface field checks only run on property
-connections whose target actually carries an interface descriptor; `interface_ports_checked`
-says how many were tested.
+`scan_error_count` and `SCAN_INCOMPLETE`. Interface field checks run on both ends of
+property connections when the endpoint carries an `Interface` pointer or is itself an
+`InterfaceDescriptorData`; `interface_ports_checked` says how many were tested.
 
 **`insert_ebx_item` verifies its own insert.** `asset.Update()` drops elements it cannot
 re-serialise, so the tool reads the list back and returns `ITEM_DROPPED` with the before and

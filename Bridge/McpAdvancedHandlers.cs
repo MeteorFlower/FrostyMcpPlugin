@@ -879,10 +879,10 @@ namespace FrostyMcpPlugin.Bridge
             return "null";
         }
 
-        // Only flags a field the object cannot serve: when the object has an
-        // InterfaceDescriptor, the port must be listed in it. Returns false when the
-        // object has no readable descriptor, so the caller can report how much of the
-        // blueprint this check could actually see.
+        // Only flags a field the object cannot serve. The port must be listed in the
+        // object's InterfaceDescriptor, or in the InterfaceDescriptorData itself when
+        // that object is the endpoint. Returns false when no descriptor can be read,
+        // so the caller can report how much of the blueprint this check covered.
         private static bool CheckInterfaceField(PointerRef pr, string fieldName, string kind, int index,
             string side, List<object> issues)
         {
@@ -893,14 +893,24 @@ namespace FrostyMcpPlugin.Bridge
 
             try
             {
-                System.Reflection.PropertyInfo ifaceProp = pr.Internal.GetType().GetProperty("Interface");
-                if (ifaceProp == null)
+                object endpoint = pr.Internal;
+                Type endpointType = endpoint.GetType();
+                System.Reflection.PropertyInfo ifaceProp = endpointType.GetProperty("Interface");
+                if (ifaceProp != null)
+                {
+                    PointerRef ifaceRef = (PointerRef)ifaceProp.GetValue(endpoint);
+                    if (ifaceRef.Type != FrostySdk.IO.PointerRefType.Internal || ifaceRef.Internal == null)
+                        return false;
+                    endpoint = ifaceRef.Internal;
+                }
+                else if (endpointType.GetProperty("Fields") == null
+                    || endpointType.GetProperty("InputEvents") == null
+                    || endpointType.GetProperty("OutputEvents") == null)
+                {
                     return false;
-                PointerRef ifaceRef = (PointerRef)ifaceProp.GetValue(pr.Internal);
-                if (ifaceRef.Type != FrostySdk.IO.PointerRefType.Internal || ifaceRef.Internal == null)
-                    return false;
+                }
 
-                dynamic iface = ifaceRef.Internal;
+                dynamic iface = endpoint;
                 bool matched = false;
                 foreach (dynamic dataField in iface.Fields)
                 {
