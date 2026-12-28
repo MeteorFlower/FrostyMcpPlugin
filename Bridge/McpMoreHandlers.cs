@@ -238,6 +238,8 @@ namespace FrostyMcpPlugin.Bridge
                     if (RemoveEntryFromBundle(targets[i], bid))
                         unlinked.Add(labels[i]);
                 }
+                foreach (AssetEntry target in targets)
+                    McpHandlers.ClearStaleDirty(target);
                 return new Dictionary<string, object>
                 {
                     ["success"] = true,
@@ -802,13 +804,13 @@ namespace FrostyMcpPlugin.Bridge
 
         private static bool RemoveEntryFromBundle(AssetEntry entry, int bid)
         {
-            if (entry.AddedBundles.Contains(bid))
-            {
-                entry.AddedBundles.Remove(bid);
-                entry.IsDirty = true;
-                return true;
-            }
-            return false;
+            bool removed = false;
+            while (entry.AddedBundles.Remove(bid))
+                removed = true;
+            if (!removed)
+                return false;
+            entry.IsDirty = entry.IsModified;
+            return true;
         }
 
         private static short[] DecodePcm16Big(byte[] soundBuffer, out int channels, out int sampleRate)

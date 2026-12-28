@@ -1045,6 +1045,27 @@ namespace FrostyMcpPlugin.Bridge
             return limit;
         }
 
+        // Clears the dirty flag on entries that have no remaining modification.
+        // Removing the last bundle membership or reverting data can leave the
+        // flag raised even though IsModified is already false.
+        internal static void ClearStaleDirty(AssetEntry entry)
+        {
+            ClearStaleDirty(entry, new HashSet<AssetEntry>());
+        }
+
+        private static void ClearStaleDirty(AssetEntry entry, HashSet<AssetEntry> visited)
+        {
+            if (entry == null || !visited.Add(entry))
+                return;
+            if (!entry.IsModified)
+                entry.IsDirty = false;
+            if (entry.LinkedAssets != null)
+            {
+                foreach (AssetEntry linked in entry.LinkedAssets)
+                    ClearStaleDirty(linked, visited);
+            }
+        }
+
         internal static T InvokeOnUi<T>(Func<T> func)
         {
             Dispatcher dispatcher = Application.Current?.Dispatcher;

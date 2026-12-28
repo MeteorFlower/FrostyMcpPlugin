@@ -826,7 +826,8 @@ namespace FrostyMcpPlugin.Bridge
                 "DuplicationPlugin.DuplicateAssetExtension",
                 "AdvancedBundleEditorPlugin.BundleEditors",
                 "BlueprintEditorPlugin.ExtensionsManager",
-                "Frosty.Core.Windows.FrostyTaskWindow"
+                "Frosty.Core.Windows.FrostyTaskWindow",
+                "AssetBankPlugin.Ant.AntAsset"
             };
             foreach (string typeName in required)
                 plugins[typeName] = TypeExists(typeName);
@@ -850,6 +851,7 @@ namespace FrostyMcpPlugin.Bridge
                 ["project_open"] = GetProject() != null,
                 ["is_pvz_profile"] = pvz,
                 ["plugins"] = plugins,
+                ["assetbank"] = McpAssetBankHandlers.CapabilitiesSummary(),
                 ["localization_db"] = LocalizationDatabaseKind()
             };
         }
